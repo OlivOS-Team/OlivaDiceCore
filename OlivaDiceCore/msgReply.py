@@ -4354,44 +4354,42 @@ def unity_reply(plugin_event, Proc):
                     return
                 tmp_template_name = OlivaDiceCore.pcCard.pcCardDataGetTemplateKey(tmp_pcHash, tmp_pc_name)
                 tmp_template = OlivaDiceCore.pcCard.pcCardDataGetTemplateByKey(tmp_template_name or 'default')
-                # 获取模板默认值
-                default_skill_values = tmp_template.get('defaultSkillValue', {}) if tmp_template else {}
-                primary_skills = set()
-                if 'synonyms' in tmp_template:
-                    primary_skills.update(tmp_template['synonyms'].keys())
+                # 获取模板默认值（按主键匹配，未在模板定义的技能默认按 0 处理）
+                default_skill_values = (
+                    tmp_template.get('defaultSkillValue', {}) if isinstance(tmp_template, dict) else {}
+                )
+                if not isinstance(default_skill_values, dict):
+                    default_skill_values = {}
+                default_skill_values_up = {str(k).upper(): v for k, v in default_skill_values.items()}
+                syn_map = (
+                    OlivaDiceCore.pcCard.pcCardTemplateSynMap(tmp_template) if isinstance(tmp_template, dict) else {}
+                )
                 skill_pairs = []
                 processed_skills = set()
-                for skill_key in tmp_dict_pc_card:
-                    if skill_key.startswith('__') or skill_key == 'template':
+                for skill_key, skill_value in tmp_dict_pc_card.items():
+                    if (
+                        not isinstance(skill_key, str)
+                        or not skill_key
+                        or skill_key.startswith('__')
+                        or skill_key == 'template'
+                    ):
                         continue
-                    # 跳过以数字结尾的技能名
-                    if skill_key[-1].isdigit():
+                    if type(skill_value) is not int:
                         continue
-                    skill_value = tmp_dict_pc_card[skill_key]
-                    # 跳过值为0且与默认值相同的技能
-                    if skill_value == 0:
-                        default_value = default_skill_values.get(skill_key, 0)
-                        if skill_value == default_value:
-                            continue
-                    # 主技能
-                    if skill_key in primary_skills:
-                        if skill_key not in processed_skills:
-                            skill_pairs.append(f'{skill_key}{skill_value}')
-                            processed_skills.add(skill_key)
-                    # 别名处理
-                    else:
-                        is_alias = False
-                        for main_key in primary_skills:
-                            if skill_key in tmp_template['synonyms'].get(main_key, []):
-                                if main_key not in processed_skills:
-                                    skill_pairs.append(f'{main_key}{skill_value}')
-                                    processed_skills.add(main_key)
-                                is_alias = True
-                                break
-                        # 其它技能
-                        if not is_alias and skill_key not in processed_skills:
-                            skill_pairs.append(f'{skill_key}{skill_value}')
-                            processed_skills.add(skill_key)
+                    main_key = syn_map.get(skill_key, syn_map.get(skill_key.upper(), skill_key))
+                    # 跳过以数字结尾的技能名（避免 .st 导出拼接数值时解析歧义）
+                    if not main_key or main_key[-1].isdigit():
+                        continue
+                    if main_key in processed_skills:
+                        continue
+                    default_value = default_skill_values.get(
+                        main_key, default_skill_values_up.get(main_key.upper(), 0)
+                    )
+                    # 跳过与模板默认值相同的技能（含未在模板定义默认值且为 0 的技能）
+                    if skill_value == default_value:
+                        continue
+                    skill_pairs.append(f'{main_key}{skill_value}')
+                    processed_skills.add(main_key)
                 export_lines = []
                 # 技能与映射混排导出
                 tmp_mappingRecord = OlivaDiceCore.pcCard.pcCardDataGetTemplateDataByKey(
@@ -4444,9 +4442,12 @@ def unity_reply(plugin_event, Proc):
                         OlivaDiceCore.pcCard.pcCardDataSetSelectionKey(mapping_pc_hash, mapping_pc_name)
                 else:
                     OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                        mapping_pc_hash, '__new', 0, mapping_pc_name, hagId=tmp_hagID
+                        mapping_pc_hash, '__new', 0, mapping_pc_name, hagId=tmp_hagID, save=False
                     )
-                    OlivaDiceCore.pcCard.pcCardDataDelBySkillName(mapping_pc_hash, '__new', mapping_pc_name)
+                    OlivaDiceCore.pcCard.pcCardDataDelBySkillName(
+                        mapping_pc_hash, '__new', mapping_pc_name, save=False
+                    )
+                    OlivaDiceCore.pcCard.dataPcCardSave('unity', mapping_pc_hash, dataTypes=('data', 'selection'))
                 tmp_reast_str = ''
             if tmp_mapping_updates and not tmp_reast_str.strip():
                 # 仅映射录入（沿用 setPcNoteOrRecData，保留无卡时的建卡行为）
@@ -4637,6 +4638,8 @@ def unity_reply(plugin_event, Proc):
                         else:
                             current_pos = skill_end_pos + 1
                     # 对这些算式进行计算
+                    op_skills_written = False
+                    op_pc_hash = None
                     for tmp_skill_name, tmp_skill_value in tmp_skill_updates:
                         if not tmp_skill_name:
                             continue
@@ -4701,13 +4704,16 @@ def unity_reply(plugin_event, Proc):
                                         update_msg = (
                                             f'[{tmp_skill_name}]: {tmp_skill_value_old} -> {tmp_skill_value_new}'
                                         )
+                                        op_pc_hash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
                                         OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                                            OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform),
+                                            op_pc_hash,
                                             tmp_skill_name,
                                             tmp_skill_value_new,
                                             dictTValue.get('tName', ''),
                                             hagId=tmp_hagID,
+                                            save=False,
                                         )
+                                        op_skills_written = True
                                         dictTValue['tEntryCount'] += 1
                                         reply_messages.append(update_msg)
                                     else:
@@ -4719,13 +4725,16 @@ def unity_reply(plugin_event, Proc):
                                         update_msg = (
                                             f'[{tmp_skill_name}]: {tmp_skill_value_old} -> {tmp_skill_value_new}'
                                         )
+                                        op_pc_hash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
                                         OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                                            OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform),
+                                            op_pc_hash,
                                             tmp_skill_name,
                                             tmp_skill_value_new,
                                             dictTValue.get('tName', ''),
                                             hagId=tmp_hagID,
+                                            save=False,
                                         )
+                                        op_skills_written = True
                                         dictTValue['tEntryCount'] += 1
                                         reply_messages.append(update_msg)
                                     else:
@@ -4750,13 +4759,16 @@ def unity_reply(plugin_event, Proc):
                                         f'[{tmp_skill_name}]: '
                                         + OlivaDiceCore.msgReplyModel.format_skill_update_roll(rd_para_str, rd_para)
                                     )
+                                    op_pc_hash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
                                     OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                                        OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform),
+                                        op_pc_hash,
                                         tmp_skill_name,
                                         tmp_skill_value_new,
                                         dictTValue.get('tName', ''),
                                         hagId=tmp_hagID,
+                                        save=False,
                                     )
+                                    op_skills_written = True
                                     dictTValue['tEntryCount'] += 1
                                     reply_messages.append(update_msg)
                                 else:
@@ -4764,6 +4776,8 @@ def unity_reply(plugin_event, Proc):
                         else:
                             # 不符合所有条件的直接记录
                             reply_messages.append(f'[{tmp_skill_name}]: {tmp_skill_value_old}')
+                    if op_skills_written and op_pc_hash is not None:
+                        OlivaDiceCore.pcCard.dataPcCardSave('unity', op_pc_hash, dataTypes=('data', 'selection'))
                     if tmp_mapping_updates:
                         dictTValue['tEntryCount'] += apply_st_mapping_updates(
                             plugin_event, tmp_pc_id, tmp_pc_platform, tmp_hagID,
@@ -4918,25 +4932,30 @@ def unity_reply(plugin_event, Proc):
                         dictTValue['tName'] = tmp_pc_name_1
                     if tmp_pc_name is not None:
                         dictTValue['tName'] = tmp_pc_name
+                    tmp_pcHash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
+                    skills_written = False
                     for tmp_skill_pair_this in tmp_skill_pair_list:
                         if forced_is_new_card and forced_is_new_card_time == 0:
                             forced_is_new_card_time = 1
-                            # 先创建新的人物卡
-                            tmp_pcHash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
+                            # 先创建新的人物卡（不触发中途写盘）
                             OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                                tmp_pcHash, '__new', 0, dictTValue['tName'], hagId=tmp_hagID
+                                tmp_pcHash, '__new', 0, dictTValue['tName'], hagId=tmp_hagID, save=False
                             )
-                            OlivaDiceCore.pcCard.pcCardDataDelBySkillName(tmp_pcHash, '__new', dictTValue['tName'])
+                            OlivaDiceCore.pcCard.pcCardDataDelBySkillName(
+                                tmp_pcHash, '__new', dictTValue['tName'], save=False
+                            )
                             # 再更改模板
                             OlivaDiceCore.pcCard.setPcTemplateByGroupRule(plugin_event, tmp_pc_id, dictTValue['tName'])
                         if type(tmp_skill_pair_this[1]) is int:
                             OlivaDiceCore.pcCard.pcCardDataSetBySkillName(
-                                OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform),
+                                tmp_pcHash,
                                 tmp_skill_pair_this[0],
                                 tmp_skill_pair_this[1],
                                 dictTValue['tName'],
                                 hagId=tmp_hagID,
+                                save=False,
                             )
+                            skills_written = True
                             dictTValue['tEntryCount'] += 1
                         elif type(tmp_skill_pair_this[1]) is str:
                             if OlivaDiceCore.msgReplyModel.setPcNoteOrRecData(
@@ -4953,6 +4972,8 @@ def unity_reply(plugin_event, Proc):
                                 enableFalse=False,
                             ):
                                 dictTValue['tEntryCount'] += 1
+                    if skills_written or forced_is_new_card_time > 0:
+                        OlivaDiceCore.pcCard.dataPcCardSave('unity', tmp_pcHash, dataTypes=('data', 'selection'))
                     if special_skills:
                         dictTValue['tSpecialSkills'] = '、'.join([f'[{skill}]' for skill in special_skills])
                         tmp_notice = OlivaDiceCore.msgCustomManager.formatReplySTR(
