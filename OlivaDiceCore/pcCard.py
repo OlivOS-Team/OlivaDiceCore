@@ -373,22 +373,23 @@ def pcCardDataSkillNameMapper(pcHash, skillName, flagShow=False, hagId=None):
         pcCardTemplateName = pcCardDataGetTemplateDataByKey(pcHash, pcCardName, 'template', 'default')
     # 解析模板映射
     pcCardTemplateName = pcCardDataResolveTemplateMapping(pcCardTemplateName)
-    if 'synonyms' in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]:
-        tmp_pcCardSynonyms = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['synonyms']
+    tmp_template = None
+    if pcCardTemplateName is not None:
+        tmp_template = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault.get(pcCardTemplateName)
+        if tmp_template is None:
+            tmp_template = dictPcCardTemplateDefault.get('unity', {}).get(pcCardTemplateName)
+    if not isinstance(tmp_template, dict):
+        return res
+    if 'synonyms' in tmp_template and isinstance(tmp_template['synonyms'], dict):
+        tmp_pcCardSynonyms = tmp_template['synonyms']
     for tmp_pcCardSynonyms_this in tmp_pcCardSynonyms:
         if str(skillName) in tmp_pcCardSynonyms[tmp_pcCardSynonyms_this]:
             pcCardSynonyms_hit = tmp_pcCardSynonyms_this
     res = pcCardSynonyms_hit
     if flagShow:
-        if 'showName' in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]:
-            if type(OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName']) is dict:
-                if (
-                    pcCardSynonyms_hit
-                    in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName']
-                ):
-                    res = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName'][
-                        pcCardSynonyms_hit
-                    ]
+        if 'showName' in tmp_template and type(tmp_template['showName']) is dict:
+            if pcCardSynonyms_hit in tmp_template['showName']:
+                res = tmp_template['showName'][pcCardSynonyms_hit]
     return res
 
 
@@ -749,6 +750,205 @@ def pcCardDataGetTemplateRuleKey(pcHash, pcCardName):
     return tmp_pc_template_name_key
 
 
+def _normalizeTemplateSynonyms(template):
+    """将模板 synonyms 规范为 {PRIMARY_UPPER: [PRIMARY_UPPER, ALIAS_UPPER, ...]}（保序去重）。"""
+    res = {}
+    if not isinstance(template, dict):
+        return res
+    synonyms = template.get('synonyms')
+    if not isinstance(synonyms, dict):
+        return res
+    for primary, aliases in synonyms.items():
+        p_up = str(primary).upper()
+        group = [p_up]
+        if isinstance(aliases, (list, tuple)):
+            for alias in aliases:
+                a_up = str(alias).upper()
+                if a_up not in group:
+                    group.append(a_up)
+        res[p_up] = group
+    return res
+
+
+def pcCardTemplateSynMap(template):
+    """alias -> primary (全部大写化，兼容未初始化模板)。"""
+    syn = {}
+    for primary, aliases in _normalizeTemplateSynonyms(template).items():
+        for alias in aliases:
+            syn[alias] = primary
+        syn[primary] = primary
+    return syn
+
+
+def pcCardCanonicalizeSkills(skills, template):
+    """同义词组归并为主名条目 + 去掉与模板默认值相等的条目（保持原卡键首次出现顺序）。"""
+    if not isinstance(skills, dict):
+        return {}
+    syn = pcCardTemplateSynMap(template)
+    defaults = template.get('defaultSkillValue') if isinstance(template, dict) else None
+    if not isinstance(defaults, dict):
+        defaults = {}
+    groups = {}
+    slots = []
+    seen_groups = set()
+    for k, v in skills.items():
+        p = syn.get(k)
+        if p is None:
+            slots.append(('literal', k))
+        else:
+            if p not in seen_groups:
+                seen_groups.add(p)
+                slots.append(('group', p))
+            groups.setdefault(p, {})[k] = v
+    canon = {}
+    for slot_type, key in slots:
+        if slot_type == 'literal':
+            canon[key] = skills[key]
+        else:
+            kv = groups[key]
+            vals = set(kv.values())
+            if len(vals) == 1:
+                canon[key] = next(iter(vals))
+            else:
+                # 组内值不一致的历史卡: 逐键字面保留
+                for raw_k, raw_v in kv.items():
+                    canon[raw_k] = raw_v
+    defaults_up = {str(dk).upper(): dv for dk, dv in defaults.items()}
+    res = {}
+    for k, v in canon.items():
+        if k in defaults and defaults[k] == v:
+            continue
+        if k in syn and k in defaults_up and defaults_up[k] == v:
+            continue
+        res[k] = v
+    return res
+
+
+def pcCardExpandSkills(canon, template):
+    """按模板同义词组展开主键条目（显式条目优先，与 .st 回放行为一致）。"""
+    if not isinstance(canon, dict):
+        return {}
+    synonyms = _normalizeTemplateSynonyms(template)
+    out = dict(canon)
+    for k, v in canon.items():
+        if k in synonyms:
+            for alias in synonyms[k]:
+                if alias not in out:
+                    out[alias] = v
+    return out
+
+
+def _buildTemplateTargetIndex(template):
+    """构建新模板全量名称索引: NAME_UPPER -> canonical_primary。"""
+    index = {}
+    if not isinstance(template, dict):
+        return index
+    for primary, aliases in _normalizeTemplateSynonyms(template).items():
+        for alias in aliases:
+            index[alias] = primary
+        index[primary] = primary
+    for section in ('defaultSkillValue', 'mapping', 'showName'):
+        mapping = template.get(section)
+        if isinstance(mapping, dict):
+            for key in mapping.keys():
+                k_up = str(key).upper()
+                if k_up not in index:
+                    index[k_up] = str(key)
+    return index
+
+
+def _matchOldSkillToNewPrimaries(old_key, old_syns, new_index):
+    """基于新旧模板同义词组交集，返回旧键命中的新模板主键列表（保序去重）。"""
+    old_k_up = str(old_key).upper()
+    if old_k_up in old_syns:
+        old_group = old_syns[old_k_up]
+    else:
+        old_group = [old_k_up]
+    hits = []
+    for name in old_group:
+        target = new_index.get(name)
+        if target is not None and target not in hits:
+            hits.append(target)
+    return hits
+
+
+def pcCardMigrateSkillsByTemplate(raw_skills, old_template, new_template):
+    """跨模板切换时对卡内技能执行原位清洗与交集迁移。"""
+    if not isinstance(raw_skills, dict):
+        return {}
+    preserved = {}
+    work_skills = {}
+    for k, v in raw_skills.items():
+        if not isinstance(k, str) or k.startswith('__') or type(v) is not int:
+            preserved[k] = v
+        else:
+            work_skills[k] = v
+    if not work_skills:
+        return dict(preserved)
+    old_canon = pcCardCanonicalizeSkills(work_skills, old_template)
+    old_syns = _normalizeTemplateSynonyms(old_template)
+    new_index = _buildTemplateTargetIndex(new_template)
+    candidates = {}
+    orphan_skills = {}
+    for old_k, val in old_canon.items():
+        hits = _matchOldSkillToNewPrimaries(old_k, old_syns, new_index)
+        if not hits:
+            orphan_skills[old_k] = val
+        else:
+            for new_p in hits:
+                candidates.setdefault(new_p, []).append((old_k, val))
+    migrated_canon = {}
+    for new_p, items in candidates.items():
+        new_p_up = str(new_p).upper()
+        migrated_canon[new_p] = next(
+            (val for old_k, val in items if str(old_k).upper() == new_p_up),
+            items[0][1],
+        )
+    expanded_new = pcCardExpandSkills(migrated_canon, new_template)
+    result = dict(preserved)
+    result.update(expanded_new)
+    for k, v in orphan_skills.items():
+        if k not in result:
+            result[k] = v
+    return result
+
+
+def pcCardMigrateEnhanceList(enhance_list, old_template, new_template):
+    """按跨模板交集映射同步更新成长标记列表（保序去重）。"""
+    if not isinstance(enhance_list, list) or not enhance_list:
+        return enhance_list
+    old_syn_map = pcCardTemplateSynMap(old_template)
+    old_syns = _normalizeTemplateSynonyms(old_template)
+    new_index = _buildTemplateTargetIndex(new_template)
+    migrated = []
+    seen = set()
+    for item in enhance_list:
+        raw_name = str(item)
+        old_k = old_syn_map.get(raw_name.upper(), raw_name)
+        hits = _matchOldSkillToNewPrimaries(old_k, old_syns, new_index)
+        targets = hits if hits else [old_k]
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                migrated.append(target)
+    return migrated
+
+
+def _resolveOldCardTemplate(card_tpl_entry, selection_key='template'):
+    """解析切换前人物卡的实际模板名和模板定义，缺失或已删除的自定义模板安全回落。"""
+    old_template_raw = card_tpl_entry.get(selection_key) if isinstance(card_tpl_entry, dict) else None
+    templates = dictPcCardTemplateDefault['unity']
+    if not old_template_raw:
+        default_matched = getKeyWithUpper(data=templates, key='default')
+        old_core = pcCardDataResolveTemplateMapping(default_matched) if default_matched is not None else 'default'
+        return old_core, templates.get(old_core, {})
+    old_matched = getKeyWithUpper(data=templates, key=old_template_raw)
+    old_resolved = pcCardDataResolveTemplateMapping(old_matched) if old_matched is not None else None
+    if old_resolved is not None:
+        return old_resolved, templates.get(old_resolved, {})
+    return old_template_raw, {}
+
+
 def pcCardDataSetTemplateKey(pcHash, pcCardName, templateName='default', ruleName='default'):
     selection_key = 'template'
     selection_key_2 = 'checkRules'
@@ -777,10 +977,26 @@ def pcCardDataSetTemplateKey(pcHash, pcCardName, templateName='default', ruleNam
     if tmp_pc_card_name_key in tmp_card_dict:
         if pcHash not in dictPcCardTemplate['unity']:
             dictPcCardTemplate['unity'][pcHash] = {}
-        if tmp_pc_card_name_key not in dictPcCardTemplate['unity'][pcHash]:
+        if not isinstance(dictPcCardTemplate['unity'][pcHash].get(tmp_pc_card_name_key), dict):
             dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key] = {}
-        dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key][selection_key] = templateName_core
-        dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key][selection_key_2] = ruleName_core
+        card_tpl_entry = dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key]
+        old_template_core, old_template = _resolveOldCardTemplate(card_tpl_entry, selection_key)
+        if old_template_core != templateName_core:
+            new_template = dictPcCardTemplateDefault['unity'].get(templateName_core, {})
+            if isinstance(tmp_card_dict[tmp_pc_card_name_key], dict) and tmp_card_dict[tmp_pc_card_name_key]:
+                tmp_card_dict[tmp_pc_card_name_key] = pcCardMigrateSkillsByTemplate(
+                    tmp_card_dict[tmp_pc_card_name_key],
+                    old_template,
+                    new_template,
+                )
+            if isinstance(card_tpl_entry.get('enhanceList'), list) and card_tpl_entry['enhanceList']:
+                card_tpl_entry['enhanceList'] = pcCardMigrateEnhanceList(
+                    card_tpl_entry['enhanceList'],
+                    old_template,
+                    new_template,
+                )
+        card_tpl_entry[selection_key] = templateName_core
+        card_tpl_entry[selection_key_2] = ruleName_core
         dataPcCardSave('unity', pcHash)
         return True
     else:

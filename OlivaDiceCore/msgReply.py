@@ -4961,9 +4961,15 @@ def unity_reply(plugin_event, Proc):
                     else:
                         tmp_notice = ''
                     # 检查是否修改了SAN或克苏鲁神话技能，如果是则更新神话淬炼状态
-                    modified_skills = [skill[0] for skill in tmp_skill_pair_list]
+                    tmp_pcHash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
+                    modified_skills = {
+                        OlivaDiceCore.pcCard.pcCardDataSkillNameMapper(
+                            tmp_pcHash, str(skill[0]).upper(), flagShow=False, hagId=tmp_hagID
+                        )
+                        for skill in tmp_skill_pair_list
+                        if type(skill[1]) is int
+                    }
                     if 'SAN' in modified_skills or '克苏鲁神话' in modified_skills:
-                        tmp_pcHash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
                         OlivaDiceCore.pcCard.checkMythicHardening(tmp_pcHash, dictTValue['tName'], tmp_hagID)
                     if is_at:
                         tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
