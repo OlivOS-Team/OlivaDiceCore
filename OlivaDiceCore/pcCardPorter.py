@@ -229,14 +229,7 @@ def templateSkillTable(template):
 
 def templateSynMap(template):
     """alias -> primary (synonyms 已在 dataPcCardTemplateInit 中大写化)"""
-    syn = {}
-    synonyms = template.get('synonyms')
-    if type(synonyms) is dict:
-        for p, aliases in synonyms.items():
-            for a in aliases:
-                syn[a] = p
-            syn[p] = p
-    return syn
+    return OlivaDiceCore.pcCard.pcCardTemplateSynMap(template)
 
 
 def templateZdict(template, templateName):
@@ -266,48 +259,12 @@ def zdictLookup(fp):
 
 def canonicalizeCard(skills, template):
     """同义词组归并为主名条目 + 去掉与模板默认值相等的条目"""
-    syn = templateSynMap(template)
-    defaults = template.get('defaultSkillValue')
-    if type(defaults) is not dict:
-        defaults = {}
-    groups = {}
-    literal = {}
-    for k, v in skills.items():
-        p = syn.get(k)
-        if p is None:
-            literal[k] = v
-        else:
-            groups.setdefault(p, {})[k] = v
-    canon = {}
-    for p, kv in groups.items():
-        vals = set(kv.values())
-        if len(vals) == 1:
-            canon[p] = vals.pop()
-        else:
-            # 组内值不一致的历史卡: 逐键字面保留
-            for k, v in kv.items():
-                literal[k] = v
-    canon.update(literal)
-    res = {}
-    for k, v in canon.items():
-        if k in defaults and defaults[k] == v:
-            continue
-        res[k] = v
-    return res
+    return OlivaDiceCore.pcCard.pcCardCanonicalizeSkills(skills, template)
 
 
 def expandCard(canon, template):
     """导入端: 主名条目按同义词组展开(显式条目优先, 与 .st 回放行为一致)"""
-    synonyms = template.get('synonyms')
-    if type(synonyms) is not dict:
-        synonyms = {}
-    out = dict(canon)
-    for k, v in canon.items():
-        if k in synonyms:
-            for a in synonyms[k]:
-                if a not in out:
-                    out[a] = v
-    return out
+    return OlivaDiceCore.pcCard.pcCardExpandSkills(canon, template)
 
 
 # =========================================================

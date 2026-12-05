@@ -99,53 +99,27 @@ def dataPcCardTotalCount():
     return total_count
 
 
-def dataPcCardSave(hostKey, pcHash):
+def dataPcCardSave(hostKey, pcHash, dataTypes=None):
     dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
     releaseDir(dataDirRoot_this)
-    if hostKey in dictPcCardData:
-        if pcHash in dictPcCardData[hostKey]:
+    save_types = ('data', 'selection', 'template', 'hiy', 'mh') if dataTypes is None else tuple(dataTypes)
+    save_targets = (
+        ('data', dictPcCardData),
+        ('selection', dictPcCardSelection),
+        ('template', dictPcCardTemplate),
+        ('hiy', dictPcCardHiy),
+        ('mh', dictPcCardMH),
+    )
+    for data_type, store in save_targets:
+        if data_type not in save_types:
+            continue
+        if hostKey in store and pcHash in store[hostKey]:
             releaseDir(dataDirRoot_this + '/' + hostKey)
             releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/data')
-            pcCardDataPath = dataDirRoot_this + '/' + hostKey + '/pcCard/data/' + pcHash
-            with open(pcCardDataPath, 'w', encoding='utf-8') as pcCardDataPath_f:
-                pcCardDataPath_f.write(json.dumps(dictPcCardData[hostKey][pcHash], ensure_ascii=False, indent=4))
-    if hostKey in dictPcCardSelection:
-        if pcHash in dictPcCardSelection[hostKey]:
-            releaseDir(dataDirRoot_this + '/' + hostKey)
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/selection')
-            pcCardSelectionPath = dataDirRoot_this + '/' + hostKey + '/pcCard/selection/' + pcHash
-            with open(pcCardSelectionPath, 'w', encoding='utf-8') as pcCardSelectionPath_f:
-                pcCardSelectionPath_f.write(
-                    json.dumps(dictPcCardSelection[hostKey][pcHash], ensure_ascii=False, indent=4)
-                )
-    if hostKey in dictPcCardTemplate:
-        if pcHash in dictPcCardTemplate[hostKey]:
-            releaseDir(dataDirRoot_this + '/' + hostKey)
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/template')
-            pcCardTemplatePath = dataDirRoot_this + '/' + hostKey + '/pcCard/template/' + pcHash
-            with open(pcCardTemplatePath, 'w', encoding='utf-8') as dictPcCardTemplate_f:
-                dictPcCardTemplate_f.write(
-                    json.dumps(dictPcCardTemplate[hostKey][pcHash], ensure_ascii=False, indent=4)
-                )
-    if hostKey in dictPcCardHiy:
-        if pcHash in dictPcCardHiy[hostKey]:
-            releaseDir(dataDirRoot_this + '/' + hostKey)
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/hiy')
-            pcCardHiyPath = dataDirRoot_this + '/' + hostKey + '/pcCard/hiy/' + pcHash
-            with open(pcCardHiyPath, 'w', encoding='utf-8') as pcCardHiyPath_f:
-                pcCardHiyPath_f.write(json.dumps(dictPcCardHiy[hostKey][pcHash], ensure_ascii=False, indent=4))
-    if hostKey in dictPcCardMH:
-        if pcHash in dictPcCardMH[hostKey]:
-            releaseDir(dataDirRoot_this + '/' + hostKey)
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/mh')
-            pcCardMHPath = dataDirRoot_this + '/' + hostKey + '/pcCard/mh/' + pcHash
-            with open(pcCardMHPath, 'w', encoding='utf-8') as pcCardMHPath_f:
-                pcCardMHPath_f.write(json.dumps(dictPcCardMH[hostKey][pcHash], ensure_ascii=False, indent=4))
+            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/' + data_type)
+            data_path = dataDirRoot_this + '/' + hostKey + '/pcCard/' + data_type + '/' + pcHash
+            with open(data_path, 'w', encoding='utf-8') as data_f:
+                data_f.write(json.dumps(store[hostKey][pcHash], ensure_ascii=False, indent=4))
 
 
 def dataPcCardLoad(hostKey, pcHash):
@@ -373,60 +347,68 @@ def pcCardDataSkillNameMapper(pcHash, skillName, flagShow=False, hagId=None):
         pcCardTemplateName = pcCardDataGetTemplateDataByKey(pcHash, pcCardName, 'template', 'default')
     # 解析模板映射
     pcCardTemplateName = pcCardDataResolveTemplateMapping(pcCardTemplateName)
-    if 'synonyms' in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]:
-        tmp_pcCardSynonyms = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['synonyms']
+    tmp_template = None
+    if pcCardTemplateName is not None:
+        tmp_template = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault.get(pcCardTemplateName)
+        if tmp_template is None:
+            tmp_template = dictPcCardTemplateDefault.get('unity', {}).get(pcCardTemplateName)
+    if not isinstance(tmp_template, dict):
+        return res
+    if 'synonyms' in tmp_template and isinstance(tmp_template['synonyms'], dict):
+        tmp_pcCardSynonyms = tmp_template['synonyms']
     for tmp_pcCardSynonyms_this in tmp_pcCardSynonyms:
         if str(skillName) in tmp_pcCardSynonyms[tmp_pcCardSynonyms_this]:
             pcCardSynonyms_hit = tmp_pcCardSynonyms_this
     res = pcCardSynonyms_hit
     if flagShow:
-        if 'showName' in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]:
-            if type(OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName']) is dict:
-                if (
-                    pcCardSynonyms_hit
-                    in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName']
-                ):
-                    res = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[pcCardTemplateName]['showName'][
-                        pcCardSynonyms_hit
-                    ]
+        if 'showName' in tmp_template and type(tmp_template['showName']) is dict:
+            if pcCardSynonyms_hit in tmp_template['showName']:
+                res = tmp_template['showName'][pcCardSynonyms_hit]
     return res
 
 
 def pcCardDataSetBySkillName(
-    pcHash, skillName, skillValue, pcCardName='default', hitList=None, forceMapping=False, hagId=None
+    pcHash, skillName, skillValue, pcCardName='default', hitList=None, forceMapping=False, hagId=None, save=True
 ):
     if skillName == '':
         return
     tmp_hitList = hitList
-    if tmp_hitList is None:
+    is_top_level = tmp_hitList is None
+    if is_top_level:
         tmp_hitList = []
     tmp_pc_card_name_key = pcCardName
     tmp_card_dict = dictPcCardData['unity'].setdefault(pcHash, {})
     tmp_skill_dict = tmp_card_dict.setdefault(tmp_pc_card_name_key, {})
-    # 然后再处理 selection 和 lock
-    locked_pc = pcCardDataGetSelectionKeyLock(pcHash, hagId)
-    if locked_pc is not None:
-        # 如果有锁定的人物卡,只更新lockList中的人物卡,不修改全局selection
-        if pcCardName != locked_pc:
-            pcCardDataSetSelectionKeyLock(pcHash, tmp_pc_card_name_key, hagId)
-    else:
-        # 如果没有锁定的人物卡,按原逻辑修改全局selection
-        pcCardDataSetSelectionKey(pcHash, tmp_pc_card_name_key, forceSwitch=True)
+    # 仅在顶层调用时更新 selection/lock，避免递归 mapping 重复处理与重复写盘
+    selection_changed = False
+    if is_top_level:
+        locked_pc = pcCardDataGetSelectionKeyLock(pcHash, hagId)
+        if locked_pc is not None:
+            # 如果有锁定的人物卡,只更新lockList中的人物卡,不修改全局selection
+            if pcCardName != locked_pc:
+                pcCardDataSetSelectionKeyLock(pcHash, tmp_pc_card_name_key, hagId, save=False)
+                selection_changed = True
+        else:
+            # 如果没有锁定的人物卡,按原逻辑修改全局selection
+            if dictPcCardSelection['unity'].get(pcHash, {}).get('selection') != tmp_pc_card_name_key:
+                pcCardDataSetSelectionKey(pcHash, tmp_pc_card_name_key, forceSwitch=True, save=False)
+                selection_changed = True
     tmp_pc_card_synonyms = {}
     tmp_pc_card_mapping = {}
     tmp_pc_card_forceMapping = []
     tmp_pc_card_template_name = pcCardDataGetTemplateDataByKey(pcHash, pcCardName, 'template', 'default')
     tmp_pc_card_template = pcCardDataGetTemplateByKey(tmp_pc_card_template_name)
-    if 'synonyms' in tmp_pc_card_template:
-        tmp_pc_card_synonyms = tmp_pc_card_template['synonyms']
-    if 'mapping' in tmp_pc_card_template:
-        tmp_pc_card_mapping = tmp_pc_card_template['mapping']
-    if (
-        'skillConfig' in tmp_pc_card_template
-        and 'forceMapping' in tmp_pc_card_template['skillConfig']
-        and type(tmp_pc_card_template['skillConfig']['forceMapping']) is list
-    ):
-        tmp_pc_card_forceMapping = tmp_pc_card_template['skillConfig']['forceMapping']
+    if isinstance(tmp_pc_card_template, dict):
+        if 'synonyms' in tmp_pc_card_template:
+            tmp_pc_card_synonyms = tmp_pc_card_template['synonyms']
+        if 'mapping' in tmp_pc_card_template:
+            tmp_pc_card_mapping = tmp_pc_card_template['mapping']
+        if (
+            'skillConfig' in tmp_pc_card_template
+            and 'forceMapping' in tmp_pc_card_template['skillConfig']
+            and type(tmp_pc_card_template['skillConfig']['forceMapping']) is list
+        ):
+            tmp_pc_card_forceMapping = tmp_pc_card_template['skillConfig']['forceMapping']
     tmp_pc_card_synonyms_hit = [str(skillName)]
     for tmp_pc_card_synonyms_this in tmp_pc_card_synonyms:
         if str(skillName) in tmp_pc_card_synonyms[tmp_pc_card_synonyms_this]:
@@ -450,7 +432,7 @@ def pcCardDataSetBySkillName(
                     tmp_template_name = pcCardDataGetTemplateKey(pcHash, pcCardName)
                     if tmp_template_name is not None:
                         tmp_template = pcCardDataGetTemplateByKey(tmp_template_name)
-                        if 'customDefault' in tmp_template:
+                        if isinstance(tmp_template, dict) and 'customDefault' in tmp_template:
                             tmp_template_customDefault = tmp_template['customDefault']
                     tmp_skill_rd = OlivaDiceCore.onedice.RD(
                         tmp_pc_card_mapping[tmp_pc_card_mapping_hit_this],
@@ -467,12 +449,14 @@ def pcCardDataSetBySkillName(
                             hitList=tmp_hitList,
                             forceMapping=forceMapping,
                             hagId=hagId,
+                            save=False,
                         )
-    if hitList is None:
-        dataPcCardSave('unity', pcHash)
+    if is_top_level and save:
+        save_types = ('data', 'selection') if selection_changed else ('data',)
+        dataPcCardSave('unity', pcHash, dataTypes=save_types)
 
 
-def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default'):
+def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default', save=True):
     tmp_pc_card_name_key = pcCardName
     if pcHash in dictPcCardData['unity']:
         pass
@@ -483,7 +467,7 @@ def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default'):
     tmp_pc_card_synonyms = {}
     tmp_pc_card_synonyms_name = pcCardDataGetTemplateDataByKey(pcHash, pcCardName, 'template', 'default')
     tmp_pc_card_template = pcCardDataGetTemplateByKey(tmp_pc_card_synonyms_name)
-    if 'synonyms' in tmp_pc_card_template:
+    if isinstance(tmp_pc_card_template, dict) and 'synonyms' in tmp_pc_card_template:
         tmp_pc_card_synonyms = tmp_pc_card_template['synonyms']
     tmp_pc_card_synonyms_hit = [str(skillName)]
     for tmp_pc_card_synonyms_this in tmp_pc_card_synonyms:
@@ -492,7 +476,8 @@ def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default'):
     for tmp_pc_card_synonyms_hit_this in tmp_pc_card_synonyms_hit:
         if tmp_pc_card_synonyms_hit_this in dictPcCardData['unity'][pcHash][tmp_pc_card_name_key]:
             dictPcCardData['unity'][pcHash][tmp_pc_card_name_key].pop(tmp_pc_card_synonyms_hit_this)
-    dataPcCardSave('unity', pcHash)
+    if save:
+        dataPcCardSave('unity', pcHash, dataTypes=('data',))
 
 
 # 获取用户当前人物卡某技能
@@ -554,7 +539,7 @@ def pcCardDataGetSelectionKey(pcHash, hagId=None):
     return tmp_pc_card_name_key
 
 
-def pcCardDataSetSelectionKey(pcHash, pcCardName, forceSwitch=False):
+def pcCardDataSetSelectionKey(pcHash, pcCardName, forceSwitch=False, save=True):
     selection_key = 'selection'
     tmp_pc_card_name_key = pcCardName
     tmp_card_dict = {}
@@ -563,8 +548,10 @@ def pcCardDataSetSelectionKey(pcHash, pcCardName, forceSwitch=False):
     if forceSwitch or tmp_pc_card_name_key in tmp_card_dict:
         if pcHash not in dictPcCardSelection['unity']:
             dictPcCardSelection['unity'][pcHash] = {}
+        changed = dictPcCardSelection['unity'][pcHash].get(selection_key) != tmp_pc_card_name_key
         dictPcCardSelection['unity'][pcHash][selection_key] = tmp_pc_card_name_key
-        dataPcCardSave('unity', pcHash)
+        if save and changed:
+            dataPcCardSave('unity', pcHash, dataTypes=('selection',))
         return True
     else:
         return False
@@ -632,7 +619,7 @@ def pcCardDataDelSelectionKey(pcHash, pcCardName, skipDel=False):
         return False
 
 
-def pcCardDataSetSelectionKeyLock(pcHash, pcCardName, hagID):
+def pcCardDataSetSelectionKeyLock(pcHash, pcCardName, hagID, save=True):
     lockList_key = 'lockList'
     tmp_pc_card_name_key = pcCardName
     tmp_card_dict = {}
@@ -643,8 +630,10 @@ def pcCardDataSetSelectionKeyLock(pcHash, pcCardName, hagID):
             dictPcCardSelection['unity'][pcHash] = {}
         if lockList_key not in dictPcCardSelection['unity'][pcHash]:
             dictPcCardSelection['unity'][pcHash][lockList_key] = {}
+        changed = dictPcCardSelection['unity'][pcHash][lockList_key].get(hagID) != tmp_pc_card_name_key
         dictPcCardSelection['unity'][pcHash][lockList_key][hagID] = tmp_pc_card_name_key
-        dataPcCardSave('unity', pcHash)
+        if save and changed:
+            dataPcCardSave('unity', pcHash, dataTypes=('selection',))
         return True
     else:
         return False
@@ -666,7 +655,7 @@ def pcCardDataDelSelectionKeyLock(pcHash, hagID):
         if lockList_key in dictPcCardSelection['unity'][pcHash]:
             if hagID in dictPcCardSelection['unity'][pcHash][lockList_key]:
                 dictPcCardSelection['unity'][pcHash][lockList_key].pop(hagID)
-                dataPcCardSave('unity', pcHash)
+                dataPcCardSave('unity', pcHash, dataTypes=('selection',))
 
 
 def pcCardDataResolveTemplateMapping(templateName):
@@ -749,6 +738,205 @@ def pcCardDataGetTemplateRuleKey(pcHash, pcCardName):
     return tmp_pc_template_name_key
 
 
+def _normalizeTemplateSynonyms(template):
+    """将模板 synonyms 规范为 {PRIMARY_UPPER: [PRIMARY_UPPER, ALIAS_UPPER, ...]}（保序去重）。"""
+    res = {}
+    if not isinstance(template, dict):
+        return res
+    synonyms = template.get('synonyms')
+    if not isinstance(synonyms, dict):
+        return res
+    for primary, aliases in synonyms.items():
+        p_up = str(primary).upper()
+        group = [p_up]
+        if isinstance(aliases, (list, tuple)):
+            for alias in aliases:
+                a_up = str(alias).upper()
+                if a_up not in group:
+                    group.append(a_up)
+        res[p_up] = group
+    return res
+
+
+def pcCardTemplateSynMap(template):
+    """alias -> primary (全部大写化，兼容未初始化模板)。"""
+    syn = {}
+    for primary, aliases in _normalizeTemplateSynonyms(template).items():
+        for alias in aliases:
+            syn[alias] = primary
+        syn[primary] = primary
+    return syn
+
+
+def pcCardCanonicalizeSkills(skills, template):
+    """同义词组归并为主名条目 + 去掉与模板默认值相等的条目（保持原卡键首次出现顺序）。"""
+    if not isinstance(skills, dict):
+        return {}
+    syn = pcCardTemplateSynMap(template)
+    defaults = template.get('defaultSkillValue') if isinstance(template, dict) else None
+    if not isinstance(defaults, dict):
+        defaults = {}
+    groups = {}
+    slots = []
+    seen_groups = set()
+    for k, v in skills.items():
+        p = syn.get(k)
+        if p is None:
+            slots.append(('literal', k))
+        else:
+            if p not in seen_groups:
+                seen_groups.add(p)
+                slots.append(('group', p))
+            groups.setdefault(p, {})[k] = v
+    canon = {}
+    for slot_type, key in slots:
+        if slot_type == 'literal':
+            canon[key] = skills[key]
+        else:
+            kv = groups[key]
+            vals = set(kv.values())
+            if len(vals) == 1:
+                canon[key] = next(iter(vals))
+            else:
+                # 组内值不一致的历史卡: 逐键字面保留
+                for raw_k, raw_v in kv.items():
+                    canon[raw_k] = raw_v
+    defaults_up = {str(dk).upper(): dv for dk, dv in defaults.items()}
+    res = {}
+    for k, v in canon.items():
+        if k in defaults and defaults[k] == v:
+            continue
+        if k in syn and k in defaults_up and defaults_up[k] == v:
+            continue
+        res[k] = v
+    return res
+
+
+def pcCardExpandSkills(canon, template):
+    """按模板同义词组展开主键条目（显式条目优先，与 .st 回放行为一致）。"""
+    if not isinstance(canon, dict):
+        return {}
+    synonyms = _normalizeTemplateSynonyms(template)
+    out = dict(canon)
+    for k, v in canon.items():
+        if k in synonyms:
+            for alias in synonyms[k]:
+                if alias not in out:
+                    out[alias] = v
+    return out
+
+
+def _buildTemplateTargetIndex(template):
+    """构建新模板全量名称索引: NAME_UPPER -> canonical_primary。"""
+    index = {}
+    if not isinstance(template, dict):
+        return index
+    for primary, aliases in _normalizeTemplateSynonyms(template).items():
+        for alias in aliases:
+            index[alias] = primary
+        index[primary] = primary
+    for section in ('defaultSkillValue', 'mapping', 'showName'):
+        mapping = template.get(section)
+        if isinstance(mapping, dict):
+            for key in mapping.keys():
+                k_up = str(key).upper()
+                if k_up not in index:
+                    index[k_up] = str(key)
+    return index
+
+
+def _matchOldSkillToNewPrimaries(old_key, old_syns, new_index):
+    """基于新旧模板同义词组交集，返回旧键命中的新模板主键列表（保序去重）。"""
+    old_k_up = str(old_key).upper()
+    if old_k_up in old_syns:
+        old_group = old_syns[old_k_up]
+    else:
+        old_group = [old_k_up]
+    hits = []
+    for name in old_group:
+        target = new_index.get(name)
+        if target is not None and target not in hits:
+            hits.append(target)
+    return hits
+
+
+def pcCardMigrateSkillsByTemplate(raw_skills, old_template, new_template):
+    """跨模板切换时对卡内技能执行原位清洗与交集迁移。"""
+    if not isinstance(raw_skills, dict):
+        return {}
+    preserved = {}
+    work_skills = {}
+    for k, v in raw_skills.items():
+        if not isinstance(k, str) or k.startswith('__') or type(v) is not int:
+            preserved[k] = v
+        else:
+            work_skills[k] = v
+    if not work_skills:
+        return dict(preserved)
+    old_canon = pcCardCanonicalizeSkills(work_skills, old_template)
+    old_syns = _normalizeTemplateSynonyms(old_template)
+    new_index = _buildTemplateTargetIndex(new_template)
+    candidates = {}
+    orphan_skills = {}
+    for old_k, val in old_canon.items():
+        hits = _matchOldSkillToNewPrimaries(old_k, old_syns, new_index)
+        if not hits:
+            orphan_skills[old_k] = val
+        else:
+            for new_p in hits:
+                candidates.setdefault(new_p, []).append((old_k, val))
+    migrated_canon = {}
+    for new_p, items in candidates.items():
+        new_p_up = str(new_p).upper()
+        migrated_canon[new_p] = next(
+            (val for old_k, val in items if str(old_k).upper() == new_p_up),
+            items[0][1],
+        )
+    expanded_new = pcCardExpandSkills(migrated_canon, new_template)
+    result = dict(preserved)
+    result.update(expanded_new)
+    for k, v in orphan_skills.items():
+        if k not in result:
+            result[k] = v
+    return result
+
+
+def pcCardMigrateEnhanceList(enhance_list, old_template, new_template):
+    """按跨模板交集映射同步更新成长标记列表（保序去重）。"""
+    if not isinstance(enhance_list, list) or not enhance_list:
+        return enhance_list
+    old_syn_map = pcCardTemplateSynMap(old_template)
+    old_syns = _normalizeTemplateSynonyms(old_template)
+    new_index = _buildTemplateTargetIndex(new_template)
+    migrated = []
+    seen = set()
+    for item in enhance_list:
+        raw_name = str(item)
+        old_k = old_syn_map.get(raw_name.upper(), raw_name)
+        hits = _matchOldSkillToNewPrimaries(old_k, old_syns, new_index)
+        targets = hits if hits else [old_k]
+        for target in targets:
+            if target not in seen:
+                seen.add(target)
+                migrated.append(target)
+    return migrated
+
+
+def _resolveOldCardTemplate(card_tpl_entry, selection_key='template'):
+    """解析切换前人物卡的实际模板名和模板定义，缺失或已删除的自定义模板安全回落。"""
+    old_template_raw = card_tpl_entry.get(selection_key) if isinstance(card_tpl_entry, dict) else None
+    templates = dictPcCardTemplateDefault['unity']
+    if not old_template_raw:
+        default_matched = getKeyWithUpper(data=templates, key='default')
+        old_core = pcCardDataResolveTemplateMapping(default_matched) if default_matched is not None else 'default'
+        return old_core, templates.get(old_core, {})
+    old_matched = getKeyWithUpper(data=templates, key=old_template_raw)
+    old_resolved = pcCardDataResolveTemplateMapping(old_matched) if old_matched is not None else None
+    if old_resolved is not None:
+        return old_resolved, templates.get(old_resolved, {})
+    return old_template_raw, {}
+
+
 def pcCardDataSetTemplateKey(pcHash, pcCardName, templateName='default', ruleName='default'):
     selection_key = 'template'
     selection_key_2 = 'checkRules'
@@ -777,11 +965,29 @@ def pcCardDataSetTemplateKey(pcHash, pcCardName, templateName='default', ruleNam
     if tmp_pc_card_name_key in tmp_card_dict:
         if pcHash not in dictPcCardTemplate['unity']:
             dictPcCardTemplate['unity'][pcHash] = {}
-        if tmp_pc_card_name_key not in dictPcCardTemplate['unity'][pcHash]:
+        if not isinstance(dictPcCardTemplate['unity'][pcHash].get(tmp_pc_card_name_key), dict):
             dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key] = {}
-        dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key][selection_key] = templateName_core
-        dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key][selection_key_2] = ruleName_core
-        dataPcCardSave('unity', pcHash)
+        card_tpl_entry = dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key]
+        old_template_core, old_template = _resolveOldCardTemplate(card_tpl_entry, selection_key)
+        migrated_skills = False
+        if old_template_core != templateName_core:
+            new_template = dictPcCardTemplateDefault['unity'].get(templateName_core, {})
+            if isinstance(tmp_card_dict[tmp_pc_card_name_key], dict) and tmp_card_dict[tmp_pc_card_name_key]:
+                tmp_card_dict[tmp_pc_card_name_key] = pcCardMigrateSkillsByTemplate(
+                    tmp_card_dict[tmp_pc_card_name_key],
+                    old_template,
+                    new_template,
+                )
+                migrated_skills = True
+            if isinstance(card_tpl_entry.get('enhanceList'), list) and card_tpl_entry['enhanceList']:
+                card_tpl_entry['enhanceList'] = pcCardMigrateEnhanceList(
+                    card_tpl_entry['enhanceList'],
+                    old_template,
+                    new_template,
+                )
+        card_tpl_entry[selection_key] = templateName_core
+        card_tpl_entry[selection_key_2] = ruleName_core
+        dataPcCardSave('unity', pcHash, dataTypes=('data', 'template') if migrated_skills else ('template',))
         return True
     else:
         return False
@@ -950,7 +1156,7 @@ def pcCardDataSetHiyKey(pcHash, pcCardName, hiyKey, value):
         dictPcCardHiy[hostKey][pcHash][pcCardName][hiyKey] = 0
 
     dictPcCardHiy[hostKey][pcHash][pcCardName][hiyKey] += value
-    dataPcCardSave(hostKey, pcHash)
+    dataPcCardSave(hostKey, pcHash, dataTypes=('hiy',))
 
 
 def pcCardDataGetHiyKey(pcHash, pcCardName, hiyKey):
@@ -1007,7 +1213,7 @@ def checkMythicHardening(pcHash, pcName, hagId=None):
     if pcName not in dictPcCardMH['unity'][pcHash]:
         dictPcCardMH['unity'][pcHash][pcName] = {'status': False}
     dictPcCardMH['unity'][pcHash][pcName]['status'] = is_hardened
-    dataPcCardSave('unity', pcHash)
+    dataPcCardSave('unity', pcHash, dataTypes=('mh',))
     return is_hardened
 
 
@@ -1031,7 +1237,7 @@ def setMythicHardeningStatus(pcHash, pcName, status):
     if pcHash not in dictPcCardMH['unity']:
         dictPcCardMH['unity'][pcHash] = {}
     dictPcCardMH['unity'][pcHash][pcName] = {'status': status}
-    dataPcCardSave('unity', pcHash)
+    dataPcCardSave('unity', pcHash, dataTypes=('mh',))
 
 
 def delMythicHardeningStatus(pcHash, pcName):
@@ -1042,7 +1248,7 @@ def delMythicHardeningStatus(pcHash, pcName):
         if pcHash in dictPcCardMH['unity']:
             if pcName in dictPcCardMH['unity'][pcHash]:
                 dictPcCardMH['unity'][pcHash].pop(pcName)
-                dataPcCardSave('unity', pcHash)
+                dataPcCardSave('unity', pcHash, dataTypes=('mh',))
                 return True
     return False
 
@@ -1054,7 +1260,7 @@ def clearMythicHardeningStatus(pcHash):
     if 'unity' in dictPcCardMH:
         if pcHash in dictPcCardMH['unity']:
             dictPcCardMH['unity'][pcHash] = {}
-            dataPcCardSave('unity', pcHash)
+            dataPcCardSave('unity', pcHash, dataTypes=('mh',))
             return True
     return False
 
@@ -1101,7 +1307,7 @@ def pcCardDataSetTemplateDataByKey(pcHash, pcCardName, dataKey, dataContent):
         if tmp_pc_card_name_key not in dictPcCardTemplate['unity'][pcHash]:
             dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key] = {}
         dictPcCardTemplate['unity'][pcHash][tmp_pc_card_name_key][selection_key] = dataContent
-        dataPcCardSave('unity', pcHash)
+        dataPcCardSave('unity', pcHash, dataTypes=('template',))
         return True
     else:
         return False
@@ -1143,6 +1349,7 @@ def pcCardDataGetByPcName(pcHash, hagId=None):
             if 'defaultSkillValue' in tmp_template:
                 tmp_template_defaultSkillValue = tmp_template['defaultSkillValue']
     if type(tmp_template_defaultSkillValue) is dict:
+        filled_defaults = False
         for skillName_src in tmp_template_defaultSkillValue:
             if type(tmp_template_defaultSkillValue[skillName_src]) is int:
                 if skillName_src not in tmp_skill_list:
@@ -1153,7 +1360,11 @@ def pcCardDataGetByPcName(pcHash, hagId=None):
                         skillValue=tmp_skill_value,
                         pcCardName=tmp_pc_card_name_key,
                         hagId=hagId,
+                        save=False,
                     )
+                    filled_defaults = True
+        if filled_defaults:
+            dataPcCardSave('unity', pcHash, dataTypes=('data', 'selection'))
     return tmp_skill_list
 
 
