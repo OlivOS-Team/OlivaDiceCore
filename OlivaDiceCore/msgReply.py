@@ -7625,6 +7625,7 @@ def _replyQQMixedMarkdown(plugin_event, message, chat_type, chat_id, force_activ
         api = OlivOS.qqGuildv2SDK.event_action
         target_event = plugin_event.indeAPI.event
         upload = api._upload_markdown_images
+        get_size = getattr(api, '_get_message_image_size', None)
         cleanup = api._delete_markdown_images
         safe_message = OlivaDiceCore.censorAPI.doCensorReplaceOlivOSSafe(
             botHash=plugin_event.bot_info.hash, msg=str(message)
@@ -7632,6 +7633,7 @@ def _replyQQMixedMarkdown(plugin_event, message, chat_type, chat_id, force_activ
         parsed = OlivOS.messageAPI.Message_templet('old_string', safe_message)
         content = []
         images = {}
+        sizes = {}
         quote_msg_id = None
         for part in parsed.data:
             if isinstance(part, OlivOS.messageAPI.PARA.text):
@@ -7649,6 +7651,10 @@ def _replyQQMixedMarkdown(plugin_event, message, chat_type, chat_id, force_activ
                 while '{{%s}}' % name in safe_message:
                     name += '_'
                 images[name] = resource
+                if get_size is not None:
+                    size = get_size(target_event, part)
+                    if size is not None:
+                        sizes[name] = size
                 content.append('{{%s}}' % name)
             else:
                 return False
@@ -7656,7 +7662,10 @@ def _replyQQMixedMarkdown(plugin_event, message, chat_type, chat_id, force_activ
             return False
         content = _protectMarkdownRoll(''.join(content))
         content = _applyMarkdownHudPrefix(plugin_event, content)
-        replacements, uploaded, error = upload(target_event, images)
+        if sizes:
+            replacements, uploaded, error = upload(target_event, images, image_sizes=sizes)
+        else:
+            replacements, uploaded, error = upload(target_event, images)
         if error is not None:
             cleanup(target_event, uploaded or [])
             return False
