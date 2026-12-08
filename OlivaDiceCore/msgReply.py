@@ -2100,11 +2100,12 @@ def unity_reply(plugin_event, Proc):
                         'tTrustLevel': 'N/A',
                         'tTrustRank': 'N/A',
                         'tHagId': '',
+                        'tUserIdInfo': '',
                     }
                     tmp_reply_str_temp = (
                         '[{tUserName}] - ({tUserId})'
                         '\n记录哈希: {tUserHash}'
-                        '{tHagId}'
+                        '{tHagId}{tUserIdInfo}'
                         '\n平台: {tUserPlatform}'
                         '\n最后触发: {tUserLastHit}'
                         '\n信任等级/评分: {tTrustLevel} / {tTrustRank}{tUserConfig}'
@@ -2115,6 +2116,8 @@ def unity_reply(plugin_event, Proc):
                             userHash=tmp_userHash, userConfigKey='userName', botHash=plugin_event.bot_info.hash
                         )
                         tmp_dictTValue['tUserName'] = tmp_userName
+                        if plugin_event.platform.get('sdk') == 'qqGuildv2_link':
+                            tmp_dictTValue['tUserIdInfo'] = '\n用户号/OpenID(user_id): %s' % tmp_userId
                     elif flag_userInfoType == 'group':
                         tmp_dictTValue['tUserName'] = '群'
                         tmp_dictTValue['tHagId'] = '\n群号/频道号(hag_id): %s' % tmp_userId
