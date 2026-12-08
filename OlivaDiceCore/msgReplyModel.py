@@ -3820,10 +3820,14 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
             OlivaDiceCore.skillCheck.resultType.SKILLCHECK_GREAT_SUCCESS,
             OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS,
         ]
-        san_loss_expr = san_success if success else san_fail
-        loss_rd = OlivaDiceCore.onedice.RD(san_loss_expr)
-        loss_rd.roll()
-        if loss_rd.resError is not None:
+        no_result = skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_NOPE
+        san_loss_expr = ''
+        loss_rd = None
+        if not no_result:
+            san_loss_expr = san_success if success else san_fail
+            loss_rd = OlivaDiceCore.onedice.RD(san_loss_expr)
+            loss_rd.roll()
+        if loss_rd is not None and loss_rd.resError is not None:
             dictTValue['tRollPara'] = san_loss_expr
             error_str = get_SkillCheckError(loss_rd.resError, dictStrCustom, dictTValue)
             error_str += OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strRollErrorHelp'], dictTValue)
@@ -3856,14 +3860,19 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
             userConfigKey='mythicHardeningEnable',
             botHash=plugin_event.bot_info.hash,
         )
-        OlivaDiceCore.pcCard.checkMythicHardening(pc_hash, pc_name, tmp_hagID)
-        is_mythic_hardened = OlivaDiceCore.pcCard.getMythicHardeningStatus(pc_hash, pc_name)
+        is_mythic_hardened = False
+        if not no_result:
+            OlivaDiceCore.pcCard.checkMythicHardening(pc_hash, pc_name, tmp_hagID)
+            is_mythic_hardened = OlivaDiceCore.pcCard.getMythicHardeningStatus(pc_hash, pc_name)
         if is_mh_enabled and is_mythic_hardened and san_loss > 0 and not great_failed_infinite:
             san_loss = math.ceil(san_loss / 2.0)
         # 更新SAN值
         new_san = max(0, current_san - san_loss)
-        OlivaDiceCore.pcCard.pcCardDataSetBySkillName(pc_hash, 'SAN', new_san, pc_name, hagId=tmp_hagID)
-        OlivaDiceCore.msgReply.trigger_auto_sn_update(plugin_event, member_id, tmp_pc_platform, tmp_hagID, dictTValue)
+        if not no_result:
+            OlivaDiceCore.pcCard.pcCardDataSetBySkillName(pc_hash, 'SAN', new_san, pc_name, hagId=tmp_hagID)
+            OlivaDiceCore.msgReply.trigger_auto_sn_update(
+                plugin_event, member_id, tmp_pc_platform, tmp_hagID, dictTValue
+            )
         skill_check_result = get_SkillCheckResult(
             skill_check_type,
             dictStrCustom,
