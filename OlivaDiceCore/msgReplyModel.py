@@ -112,6 +112,60 @@ def parse_forced_roll_prefix(text):
     return max(1, value), rest
 
 
+def parse_forced_opposed_roll_prefix(text):
+    error = OlivaDiceCore.onedice.RD.resErrorType.INPUT_RAW_INVALID
+    if not text.lstrip().startswith('('):
+        return (None, None), text, None
+    match = re.match(r'\s*\(([^()]*)\)', text)
+    if not match:
+        return (None, None), text, error
+    parts = match.group(1).split(',')
+    if len(parts) > 2 or not any(part.strip() for part in parts):
+        return (None, None), text, error
+    values = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            values.append(None)
+        elif re.fullmatch(r'-?[0-9]+', part):
+            try:
+                values.append(max(1, int(part)))
+            except ValueError:
+                return (None, None), text, error
+        else:
+            return (None, None), text, error
+    if len(values) == 1:
+        values.append(None)
+    return tuple(values), text[match.end():].lstrip(), None
+
+
+def roll_check_die(expression, forced_roll=None, custom_default=None):
+    if forced_roll is not None:
+        return None, forced_roll, f'({forced_roll})'
+    dice = OlivaDiceCore.onedice.RD(expression, custom_default)
+    dice.roll()
+    return dice, dice.resInt, expression
+
+
+def split_san_loss(text):
+    depth = 0
+    separator = None
+    for index, char in enumerate(text):
+        if char == '(':
+            depth += 1
+        elif char == ')':
+            depth -= 1
+            if depth < 0:
+                return None, None, OlivaDiceCore.onedice.RD.resErrorType.INPUT_CHILD_PARA_INVALID
+        elif char == '/' and depth == 0 and separator is None:
+            separator = index
+    if depth:
+        return None, None, OlivaDiceCore.onedice.RD.resErrorType.INPUT_CHILD_PARA_INVALID
+    if separator is None:
+        return None, text.strip(), None
+    return text[:separator].strip(), text[separator + 1:].strip(), None
+
+
 def format_skill_update_roll(expression, rd_para):
     """使用与单次 .r 相同的长度限制展示技能运算。"""
     detail = OlivaDiceCore.onediceOverride.RDDataFormat(data=rd_para.resDetailData, mode='short')
@@ -1071,6 +1125,16 @@ def replyRAV_command(plugin_event, Proc, valDict):
     tmp_reast_str = OlivaDiceCore.msgReply.getMatchWordStartRight(tmp_reast_str, 'rav')
     tmp_reast_str = OlivaDiceCore.msgReply.skipSpaceStart(tmp_reast_str)
     tmp_reast_str = tmp_reast_str.rstrip(' ')
+    (forced0, forced1), tmp_reast_str, parse_error = parse_forced_opposed_roll_prefix(tmp_reast_str)
+    if parse_error is not None:
+        dictTValue['tRollPara'] = ''.join(
+            item.data['text'] for item in OlivOS.messageAPI.Message_templet('old_string', tmp_reast_str).data
+            if isinstance(item, OlivOS.messageAPI.PARA.text)
+        ).strip()
+        error_reply = get_SkillCheckError(parse_error, dictStrCustom, dictTValue)
+        error_reply += OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strRollErrorHelp'], dictTValue)
+        replyMsg(plugin_event, error_reply)
+        return
     tmp_skill_name_0 = None
     tmp_skill_name_1 = None
     tmp_skill_value_0 = None
@@ -1227,32 +1291,32 @@ def replyRAV_command(plugin_event, Proc, valDict):
                     if 'customDefault' in tmp_Template:
                         tmp_customDefault = tmp_Template['customDefault']
 
-                rd_para = OlivaDiceCore.onedice.RD(rd_para_str, tmp_customDefault)
-                rd_para.roll()
+                rd_para, roll_value, display_expression = roll_check_die(rd_para_str, forced0, tmp_customDefault)
                 tmpSkillCheckType = None
                 dictRuleTempData = {'roll': 0, 'skill': tmp_skill_value_0}
-                if rd_para.resError is None:
-                    if rd_para.resDetail is None or rd_para.resDetail == '':
-                        dictTValue['tRollResult'] = '%s=%d' % (rd_para_str, rd_para.resInt)
+                if rd_para is None or rd_para.resError is None:
+                    if rd_para is None or rd_para.resDetail is None or rd_para.resDetail == '':
+                        dictTValue['tRollResult'] = '%s=%d' % (display_expression, roll_value)
                     else:
-                        dictTValue['tRollResult'] = '%s=%s=%d' % (rd_para_str, rd_para.resDetail, rd_para.resInt)
-                    dictRuleTempData = {'roll': rd_para.resInt, 'skill': tmp_skill_value_0}
+                        dictTValue['tRollResult'] = '%s=%s=%d' % (display_expression, rd_para.resDetail, roll_value)
+                    dictRuleTempData = {'roll': roll_value, 'skill': tmp_skill_value_0}
                     tmpSkillCheckType, tmpSkillThreshold = OlivaDiceCore.skillCheck.getSkillCheckByTemplate(
                         dictRuleTempData, tmp_Template, tmp_TemplateRuleName, difficulty_0
                     )
                     dictTValue['tSkillValue'] = (
                         str(tmp_skill_value_0) if not difficulty_0 else f'{tmpSkillThreshold}({str(tmp_skill_value_0)})'
                     )
-                rd_para_1 = OlivaDiceCore.onedice.RD(rd_para_str, tmp_customDefault)
-                rd_para_1.roll()
+                rd_para_1, roll_value_1, display_expression_1 = roll_check_die(rd_para_str, forced1, tmp_customDefault)
                 tmpSkillCheckType_1 = None
                 dictRuleTempData_1 = {'roll': 0, 'skill': tmp_skill_value_1}
-                if rd_para_1.resError is None:
-                    if rd_para_1.resDetail is None or rd_para_1.resDetail == '':
-                        dictTValue['tRollResult01'] = '%s=%d' % (rd_para_str, rd_para_1.resInt)
+                if rd_para_1 is None or rd_para_1.resError is None:
+                    if rd_para_1 is None or rd_para_1.resDetail is None or rd_para_1.resDetail == '':
+                        dictTValue['tRollResult01'] = '%s=%d' % (display_expression_1, roll_value_1)
                     else:
-                        dictTValue['tRollResult01'] = '%s=%s=%d' % (rd_para_str, rd_para_1.resDetail, rd_para_1.resInt)
-                    dictRuleTempData_1 = {'roll': rd_para_1.resInt, 'skill': tmp_skill_value_1}
+                        dictTValue['tRollResult01'] = '%s=%s=%d' % (
+                            display_expression_1, rd_para_1.resDetail, roll_value_1
+                        )
+                    dictRuleTempData_1 = {'roll': roll_value_1, 'skill': tmp_skill_value_1}
                     tmpSkillCheckType_1, tmpSkillThreshold_1 = OlivaDiceCore.skillCheck.getSkillCheckByTemplate(
                         dictRuleTempData_1, tmp_Template, tmp_TemplateRuleName, difficulty_1
                     )
@@ -1308,12 +1372,12 @@ def replyRAV_command(plugin_event, Proc, valDict):
                                 flag_rav_type = '0'
                             elif dictRuleTempData['roll'] > dictRuleTempData_1['roll']:
                                 flag_rav_type = '1'
-                            elif dictRuleTempData['roll'] is dictRuleTempData_1['roll']:
+                            elif dictRuleTempData['roll'] == dictRuleTempData_1['roll']:
                                 if dictRuleTempData['skill'] > dictRuleTempData_1['skill']:
                                     flag_rav_type = '0'
                                 elif dictRuleTempData['skill'] < dictRuleTempData_1['skill']:
                                     flag_rav_type = '1'
-                                elif dictRuleTempData['skill'] is dictRuleTempData_1['skill']:
+                                elif dictRuleTempData['skill'] == dictRuleTempData_1['skill']:
                                     flag_rav_type = '-'
                 if flag_rav_type == '0' and tmpSkillCheckType in [
                     OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS,
@@ -3456,25 +3520,18 @@ def team_ra(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
                 'skill_value': 0,
             })
             continue
-        if forced_roll is None:
-            rd_para = OlivaDiceCore.onedice.RD(rd_para_str, custom_default)
-            rd_para.roll()
-            if rd_para.resError is not None:
-                result_str = get_SkillCheckError(rd_para.resError, dictStrCustom, dictTValue)
-                results.append({
-                    'name': display_name,
-                    'result_str': result_str,
-                    'success_level': -1,
-                    'roll_value': 0,
-                    'skill_value': 0,
-                })
-                continue
-            roll_value = rd_para.resInt
-            roll_detail = check_roll_detail(rd_para)
-        else:
-            rd_para_str = '(%d)' % forced_roll
-            roll_value = forced_roll
-            roll_detail = ''
+        rd_para, roll_value, rd_para_str = roll_check_die(rd_para_str, forced_roll, custom_default)
+        if rd_para is not None and rd_para.resError is not None:
+            result_str = get_SkillCheckError(rd_para.resError, dictStrCustom, dictTValue)
+            results.append({
+                'name': display_name,
+                'result_str': result_str,
+                'success_level': -1,
+                'roll_value': 0,
+                'skill_value': 0,
+            })
+            continue
+        roll_detail = check_roll_detail(rd_para) if rd_para is not None else ''
         skill_check_data = {'roll': roll_value, 'skill': current_skill_value}
         skill_check_type, skill_threshold = OlivaDiceCore.skillCheck.getSkillCheckByTemplate(
             skill_check_data, template, template_rule_name, difficulty
@@ -3666,17 +3723,16 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
             plugin_event, OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strTeamNotFound'], dictTValue)
         )
         return
-    # 解析成功/失败参数
-    san_success = '0'
-    san_fail = '0'
-    if len(tmp_reast_str) > 0:
-        san_parts = tmp_reast_str.split('/')
-        if len(san_parts) >= 2:
-            san_success = san_parts[0].strip() or '0'
-            san_fail = '/'.join(san_parts[1:]).strip() or '0'
-        elif len(san_parts) == 1:
-            san_success = '0'
-            san_fail = san_parts[0].strip() or '0'
+    forced_roll, tmp_reast_str = parse_forced_roll_prefix(tmp_reast_str)
+    san_success, san_fail, parse_error = split_san_loss(tmp_reast_str)
+    if parse_error is not None:
+        dictTValue['tRollPara'] = tmp_reast_str
+        error_reply = get_SkillCheckError(parse_error, dictStrCustom, dictTValue)
+        error_reply += OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strRollErrorHelp'], dictTValue)
+        OlivaDiceCore.msgReply.replyMsg(plugin_event, error_reply)
+        return
+    san_success = san_success or '0'
+    san_fail = san_fail or '0'
     flag_groupTemplate = OlivaDiceCore.userConfig.getUserConfigByKey(
         userId=tmp_hagID,
         userType='group',
@@ -3718,11 +3774,15 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
         current_san = OlivaDiceCore.pcCard.pcCardDataGetBySkillName(pc_hash, 'SAN', hagId=tmp_hagID)
         if current_san is None:
             current_san = 0
-        rd_para = OlivaDiceCore.onedice.RD(rd_para_str)
-        rd_para.roll()
-        if rd_para.resError is not None:
+        rd_para, roll_value, display_expression = roll_check_die(rd_para_str, forced_roll)
+        dice_detail = f'{display_expression}={roll_value}'
+        if rd_para is not None and rd_para.resDetail:
+            dice_detail = f'{display_expression}={rd_para.resDetail}={roll_value}'
+        if rd_para is not None and rd_para.resError is not None:
             # 检定出错
+            dictTValue['tRollPara'] = rd_para_str
             result_str = get_SkillCheckError(rd_para.resError, dictStrCustom, dictTValue)
+            result_str += OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strRollErrorHelp'], dictTValue)
             results.append({
                 'name': display_name,
                 'result_str': result_str,
@@ -3733,7 +3793,6 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
                 'new_san': current_san,
             })
             continue
-        roll_value = rd_para.resInt
         skill_check_data = {'roll': roll_value, 'skill': current_san}
         # 获取检定结果
         # 模板与规则来源：群房规 > 人物卡设置 > 默认
@@ -3752,30 +3811,29 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
         skill_check_type, _ = OlivaDiceCore.skillCheck.getSkillCheckByTemplate(
             skill_check_data, template, template_rule_name
         )
-        # 预先计算成功和失败表达式
-        success_rd = OlivaDiceCore.onedice.RD(san_success)
-        success_rd.roll()
-        fail_rd = OlivaDiceCore.onedice.RD(san_fail)
-        fail_rd.roll()
-        success_error = success_rd.resError is not None
-        fail_error = fail_rd.resError is not None
-        if success_error or fail_error:
-            error_str = ''
-            if success_error and roll_value < current_san:
-                dictTValue['tRollPara'] = san_success
-                error_str += f'左式错误: {get_SkillCheckError(success_rd.resError, dictStrCustom, dictTValue)}'
-            if fail_error and roll_value > current_san:
-                dictTValue['tRollPara'] = san_fail
-                error_str += f'右式错误: {get_SkillCheckError(fail_rd.resError, dictStrCustom, dictTValue)}'
-            # 构建骰子详情
-            dice_detail = f'{rd_para_str}={roll_value}'
-            if rd_para.resDetail:
-                dice_detail = f'{rd_para_str}={rd_para.resDetail}={roll_value}'
-            result_str = f'{display_name}(SAN:{current_san}): {dice_detail}/{current_san}'
-            result_str += f'\n{error_str}'
+        if skill_check_type in [
+            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_EXTREME_HARD_SUCCESS,
+            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_HARD_SUCCESS,
+        ]:
+            skill_check_type = OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS
+        success = skill_check_type in [
+            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_GREAT_SUCCESS,
+            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS,
+        ]
+        no_result = skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_NOPE
+        san_loss_expr = ''
+        loss_rd = None
+        if not no_result:
+            san_loss_expr = san_success if success else san_fail
+            loss_rd = OlivaDiceCore.onedice.RD(san_loss_expr)
+            loss_rd.roll()
+        if loss_rd is not None and loss_rd.resError is not None:
+            dictTValue['tRollPara'] = san_loss_expr
+            error_str = get_SkillCheckError(loss_rd.resError, dictStrCustom, dictTValue)
+            error_str += OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strRollErrorHelp'], dictTValue)
             results.append({
                 'name': display_name,
-                'result_str': result_str,
+                'result_str': f'{display_name}(SAN:{current_san}): {dice_detail}/{current_san}\n{error_str}',
                 'success_level': -1,
                 'roll_value': roll_value,
                 'san_value': current_san,
@@ -3783,26 +3841,15 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
                 'new_san': current_san,
             })
             continue
+        great_failed_infinite = (
+            skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_GREAT_FAIL
+            and loss_rd.resIntMaxType == OlivaDiceCore.onedice.RD.resExtremeType.INT_POSITIVE_INFINITE
+        )
         san_loss = 0
-        # 困难，极难转换成普通成功
-        if skill_check_type in [
-            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_EXTREME_HARD_SUCCESS,
-            OlivaDiceCore.skillCheck.resultType.SKILLCHECK_HARD_SUCCESS,
-        ]:
-            skill_check_type = OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS
-
-        if skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_GREAT_SUCCESS:
-            if success_rd.resError is None:
-                san_loss = success_rd.resInt
-        elif skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_SUCCESS:
-            if success_rd.resError is None:
-                san_loss = success_rd.resInt
-        elif skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_FAIL:
-            if fail_rd.resError is None:
-                san_loss = fail_rd.resInt
+        if success or skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_FAIL:
+            san_loss = loss_rd.resInt
         elif skill_check_type == OlivaDiceCore.skillCheck.resultType.SKILLCHECK_GREAT_FAIL:
-            if fail_rd.resError is None:
-                san_loss = fail_rd.resIntMax
+            san_loss = current_san if great_failed_infinite else loss_rd.resIntMax
         # 保存原始损失值
         original_san_loss = san_loss
         # 检查神话淬炼状态
@@ -3813,21 +3860,19 @@ def team_sc(plugin_event, tmp_reast_str, tmp_hagID, dictTValue, dictStrCustom, t
             userConfigKey='mythicHardeningEnable',
             botHash=plugin_event.bot_info.hash,
         )
-        OlivaDiceCore.pcCard.checkMythicHardening(pc_hash, pc_name, tmp_hagID)
-        is_mythic_hardened = OlivaDiceCore.pcCard.getMythicHardeningStatus(pc_hash, pc_name)
-        if is_mh_enabled and is_mythic_hardened and san_loss > 0:
+        is_mythic_hardened = False
+        if not no_result:
+            OlivaDiceCore.pcCard.checkMythicHardening(pc_hash, pc_name, tmp_hagID)
+            is_mythic_hardened = OlivaDiceCore.pcCard.getMythicHardeningStatus(pc_hash, pc_name)
+        if is_mh_enabled and is_mythic_hardened and san_loss > 0 and not great_failed_infinite:
             san_loss = math.ceil(san_loss / 2.0)
         # 更新SAN值
         new_san = max(0, current_san - san_loss)
-        OlivaDiceCore.pcCard.pcCardDataSetBySkillName(pc_hash, 'SAN', new_san, pc_name, hagId=tmp_hagID)
-        OlivaDiceCore.msgReply.trigger_auto_sn_update(plugin_event, member_id, tmp_pc_platform, tmp_hagID, dictTValue)
-        # 构建骰子详情
-        dice_detail = f'{rd_para_str}={roll_value}'
-        if rd_para.resDetail:
-            dice_detail = f'{rd_para_str}={rd_para.resDetail}={roll_value}'
-
-        # 计算损失参数
-        san_loss_expr = san_success if roll_value < current_san else san_fail
+        if not no_result:
+            OlivaDiceCore.pcCard.pcCardDataSetBySkillName(pc_hash, 'SAN', new_san, pc_name, hagId=tmp_hagID)
+            OlivaDiceCore.msgReply.trigger_auto_sn_update(
+                plugin_event, member_id, tmp_pc_platform, tmp_hagID, dictTValue
+            )
         skill_check_result = get_SkillCheckResult(
             skill_check_type,
             dictStrCustom,

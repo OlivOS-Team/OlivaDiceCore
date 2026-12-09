@@ -2100,11 +2100,12 @@ def unity_reply(plugin_event, Proc):
                         'tTrustLevel': 'N/A',
                         'tTrustRank': 'N/A',
                         'tHagId': '',
+                        'tUserIdInfo': '',
                     }
                     tmp_reply_str_temp = (
                         '[{tUserName}] - ({tUserId})'
                         '\n记录哈希: {tUserHash}'
-                        '{tHagId}'
+                        '{tHagId}{tUserIdInfo}'
                         '\n平台: {tUserPlatform}'
                         '\n最后触发: {tUserLastHit}'
                         '\n信任等级/评分: {tTrustLevel} / {tTrustRank}{tUserConfig}'
@@ -2115,6 +2116,8 @@ def unity_reply(plugin_event, Proc):
                             userHash=tmp_userHash, userConfigKey='userName', botHash=plugin_event.bot_info.hash
                         )
                         tmp_dictTValue['tUserName'] = tmp_userName
+                        if plugin_event.platform.get('sdk') == 'qqGuildv2_link':
+                            tmp_dictTValue['tUserIdInfo'] = '\n用户号/OpenID(user_id): %s' % tmp_userId
                     elif flag_userInfoType == 'group':
                         tmp_dictTValue['tUserName'] = '群'
                         tmp_dictTValue['tHagId'] = '\n群号/频道号(hag_id): %s' % tmp_userId
@@ -5371,34 +5374,24 @@ def unity_reply(plugin_event, Proc):
                     tmp_reast_str = tmp_reast_str[1:]
                 if bp_digits:
                     flag_bp_count = int(bp_digits)
-            tmp_reast_str = skipSpaceStart(tmp_reast_str)
-            tmp_reast_str_list = tmp_reast_str.split(' ')
-            tmp_sancheck_para = None
+            forced_roll, tmp_reast_str = OlivaDiceCore.msgReplyModel.parse_forced_roll_prefix(tmp_reast_str)
+            tmp_sancheck_para = tmp_reast_str.strip()
             tmp_san_val = None
-            if len(tmp_reast_str_list) >= 2:
-                tmp_sancheck_para = tmp_reast_str_list[0]
-                if tmp_reast_str_list[-1].isdecimal():
-                    tmp_san_val = tmp_reast_str_list[-1]
-            elif len(tmp_reast_str_list) == 1:
-                tmp_sancheck_para = tmp_reast_str
-            else:
-                replyMsgLazyHelpByEvent(plugin_event, 'sc')
+            tmp_reast_str_list = tmp_sancheck_para.rsplit(None, 1)
+            if len(tmp_reast_str_list) == 2 and tmp_reast_str_list[-1].isdecimal():
+                tmp_sancheck_para, tmp_san_val = tmp_reast_str_list
+            tmp_sancheck_para_s, tmp_sancheck_para_f, parse_error = OlivaDiceCore.msgReplyModel.split_san_loss(
+                tmp_sancheck_para
+            )
+            if parse_error is not None:
+                dictTValue['tRollPara'] = tmp_sancheck_para
+                error_reply = OlivaDiceCore.msgReplyModel.get_SkillCheckError(parse_error, dictStrCustom, dictTValue)
+                error_reply += OlivaDiceCore.msgCustomManager.formatReplySTR(
+                    dictStrCustom['strRollErrorHelp'], dictTValue
+                )
+                replyMsg(plugin_event, error_reply)
                 return
-            if tmp_sancheck_para is None:
-                replyMsgLazyHelpByEvent(plugin_event, 'sc')
-                return
-            tmp_sancheck_para_list = tmp_sancheck_para.split('/')
-            tmp_sancheck_para_s = None
-            tmp_sancheck_para_f = None
-            if len(tmp_sancheck_para_list) >= 2:
-                tmp_sancheck_para_s = tmp_sancheck_para_list[0]
-                tmp_sancheck_para_f = ''
-                flag_begin_tmp_sancheck_para_list = True
-                for tmp_sancheck_para_list_this in tmp_sancheck_para_list[1:]:
-                    if not flag_begin_tmp_sancheck_para_list:
-                        tmp_sancheck_para_f += '/'
-                    tmp_sancheck_para_f += tmp_sancheck_para_list_this
-            else:
+            if not tmp_sancheck_para_s or not tmp_sancheck_para_f:
                 replyMsgLazyHelpByEvent(plugin_event, 'sc')
                 return
             tmp_pc_name = None
@@ -5431,14 +5424,13 @@ def unity_reply(plugin_event, Proc):
                     rd_para_str = f'B{flag_bp_count}'
                 elif flag_bp_type == 2:
                     rd_para_str = f'P{flag_bp_count}'
-                rd_para = OlivaDiceCore.onedice.RD(rd_para_str)
-                rd_para.roll()
+                rd_para, tmp_rd_int, rd_para_str = OlivaDiceCore.msgReplyModel.roll_check_die(
+                    rd_para_str, forced_roll
+                )
                 rd_para_2 = None
-                tmp_rd_int = None
                 tmp_sancheck_para_final = None
                 flag_GreatFailed = False
-                if rd_para.resError is None:
-                    tmp_rd_int = rd_para.resInt
+                if rd_para is None or rd_para.resError is None:
                     dictRuleTempData = {'roll': tmp_rd_int, 'skill': tmp_skill_value}
                     flag_groupTemplate = OlivaDiceCore.userConfig.getUserConfigByKey(
                         userId=tmp_hagID,
@@ -5568,7 +5560,7 @@ def unity_reply(plugin_event, Proc):
                         )
                         # 构建骰子详情显示
                         dice_detail = f'{rd_para_str}={tmp_rd_int}/{str(tmp_skill_value_old)}'
-                        if rd_para.resDetail:
+                        if rd_para is not None and rd_para.resDetail:
                             dice_detail = f'{rd_para_str}={rd_para.resDetail}={tmp_rd_int}/{str(tmp_skill_value_old)}'
                         dictTValue['tName'] = tmp_pc_name
                         dictTValue['tSkillValue'] = str(tmp_skill_value_old)
@@ -6075,6 +6067,7 @@ def unity_reply(plugin_event, Proc):
                 OlivaDiceCore.msgReply.replyMsg(plugin_event, tmp_reply_str)
                 return
         elif isMatchWordStart(tmp_reast_str, 'rav', isCommand=True):
+            valDict['tmp_reast_str'] = tmp_reast_str
             OlivaDiceCore.msgReplyModel.replyRAV_command(plugin_event, Proc, valDict)
         elif isMatchWordStart(tmp_reast_str, ['ra', 'rc'], isCommand=True):
             is_at, at_user_id, tmp_reast_str = parse_at_user(
@@ -6210,20 +6203,17 @@ def unity_reply(plugin_event, Proc):
                         else:
                             replyMsg(plugin_event, error_reply)
                         return
-                if forced_roll is not None:
-                    rd_para_str = '(%d)' % forced_roll
-                elif flag_bp_type == 1:
+                if flag_bp_type == 1:
                     rd_para_str = 'B'
                 elif flag_bp_type == 2:
                     rd_para_str = 'P'
-                if forced_roll is None and flag_bp_count is not None:
+                if flag_bp_count is not None:
                     rd_para_str += flag_bp_count
                 flag_need_reply = False
                 if roll_times_count == 1:
-                    rd_para = None
-                    if forced_roll is None:
-                        rd_para = OlivaDiceCore.onedice.RD(rd_para_str, tmp_customDefault)
-                        rd_para.roll()
+                    rd_para, roll_value, rd_para_str = OlivaDiceCore.msgReplyModel.roll_check_die(
+                        rd_para_str, forced_roll, tmp_customDefault
+                    )
                     if rd_para is not None and rd_para.resError is not None:
                         dictTValue['tRollPara'] = rd_para_str
                         error_reply = OlivaDiceCore.msgReplyModel.get_SkillCheckError(
@@ -6234,8 +6224,7 @@ def unity_reply(plugin_event, Proc):
                         else:
                             replyMsg(plugin_event, error_reply)
                         return
-                    if forced_roll is not None or rd_para.resError is None:
-                        roll_value = forced_roll if forced_roll is not None else rd_para.resInt
+                    if rd_para is None or rd_para.resError is None:
                         roll_detail = (
                             '' if forced_roll is not None else OlivaDiceCore.msgReplyModel.check_roll_detail(rd_para)
                         )
@@ -6303,12 +6292,10 @@ def unity_reply(plugin_event, Proc):
                             ) + '\n'
                             flag_need_reply = True
                             continue
-                        rd_para = None
-                        if forced_roll is None:
-                            rd_para = OlivaDiceCore.onedice.RD(rd_para_str, tmp_customDefault)
-                            rd_para.roll()
-                        if forced_roll is not None or rd_para.resError is None:
-                            roll_value = forced_roll if forced_roll is not None else rd_para.resInt
+                        rd_para, roll_value, rd_para_str = OlivaDiceCore.msgReplyModel.roll_check_die(
+                            rd_para_str, forced_roll, tmp_customDefault
+                        )
+                        if rd_para is None or rd_para.resError is None:
                             # 构建掷骰结果显示
                             tmp_tSkillCheckReasult += '%s=%d' % (rd_para_str, roll_value)
 
@@ -6506,8 +6493,8 @@ def unity_reply(plugin_event, Proc):
             tmp_pc_platform = plugin_event.platform['platform']
             tmp_reply_str = ''
             tmp_reast_str = getMatchWordStartRight(tmp_reast_str, 'en')
-            tmp_reast_str = skipSpaceStart(tmp_reast_str)
-            tmp_reast_str = tmp_reast_str.rstrip()
+            forced_roll, tmp_reast_str = OlivaDiceCore.msgReplyModel.parse_forced_roll_prefix(tmp_reast_str)
+            tmp_reast_str = tmp_reast_str.strip()
             tmp_pcHash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
             tmp_pc_name = OlivaDiceCore.pcCard.pcCardDataGetSelectionKey(tmp_pcHash, tmp_hagID)
             if tmp_pc_name is None:
@@ -6530,9 +6517,10 @@ def unity_reply(plugin_event, Proc):
                     if skill_value is None or skill_value == 0:
                         continue
                     results['enhance_count'] += 1
-                    rd_para_1 = OlivaDiceCore.onedice.RD('1D100')
-                    rd_para_1.roll()
-                    if rd_para_1.resError is None and (rd_para_1.resInt > skill_value or rd_para_1.resInt >= 96):
+                    rd_para_1, roll_value, _ = OlivaDiceCore.msgReplyModel.roll_check_die('1D100', forced_roll)
+                    if (rd_para_1 is None or rd_para_1.resError is None) and (
+                        roll_value > skill_value or roll_value >= 96
+                    ):
                         rd_para_str_2 = f'{skill_value}+1D10'
                         rd_para_2 = OlivaDiceCore.onedice.RD(rd_para_str_2)
                         rd_para_2.roll()
@@ -6566,6 +6554,8 @@ def unity_reply(plugin_event, Proc):
                 tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                     dictStrCustom['strPcSkillEnhanceAll'], dictTValue
                 )
+                if forced_roll is not None:
+                    tmp_reply_str += f'\n指定检定骰点：{forced_roll}'
                 OlivaDiceCore.pcCard.pcCardDataSetTemplateDataByKey(
                     tmp_pcHash,
                     tmp_pc_name,
@@ -6585,13 +6575,14 @@ def unity_reply(plugin_event, Proc):
             # 如果成功解析出技能名和数值，则为指定的单技能成长（不保存）
             if tmp_skill_name and tmp_skill_value is not None:
                 tmp_skill_name = tmp_skill_name.upper()
-                rd_para_1 = OlivaDiceCore.onedice.RD('1D100')
-                rd_para_1.roll()
-                if rd_para_1.resError is None:
+                rd_para_1, roll_value, roll_expression = OlivaDiceCore.msgReplyModel.roll_check_die(
+                    '1D100', forced_roll
+                )
+                if rd_para_1 is None or rd_para_1.resError is None:
                     dictTValue['tSkillName'] = tmp_skill_name
                     dictTValue['tSkillValue'] = tmp_skill_value
-                    dictTValue['tRollResult'] = f'1D100={rd_para_1.resInt}'
-                    if rd_para_1.resInt > tmp_skill_value or rd_para_1.resInt >= 96:
+                    dictTValue['tRollResult'] = f'{roll_expression}={roll_value}'
+                    if roll_value > tmp_skill_value or roll_value >= 96:
                         rd_para_str_2 = f'{tmp_skill_value}+1D10'
                         rd_para_2 = OlivaDiceCore.onedice.RD(rd_para_str_2)
                         rd_para_2.roll()
@@ -6692,15 +6683,16 @@ def unity_reply(plugin_event, Proc):
                 tmp_skill_value = OlivaDiceCore.pcCard.pcCardDataGetBySkillName(
                     tmp_pcHash, tmp_skill_name, hagId=tmp_hagID
                 )
-                rd_para_1 = OlivaDiceCore.onedice.RD('1D100')
-                rd_para_1.roll()
-                if rd_para_1.resError is None:
+                rd_para_1, roll_value, roll_expression = OlivaDiceCore.msgReplyModel.roll_check_die(
+                    '1D100', forced_roll
+                )
+                if rd_para_1 is None or rd_para_1.resError is None:
                     dictTValue['tSkillName'] = OlivaDiceCore.pcCard.pcCardDataSkillNameMapper(
                         tmp_pcHash, tmp_skill_name, flagShow=True, hagId=tmp_hagID
                     )
                     dictTValue['tSkillValue'] = tmp_skill_value
-                    dictTValue['tRollResult'] = f'1D100={rd_para_1.resInt}'
-                    if rd_para_1.resInt > tmp_skill_value or rd_para_1.resInt >= 96:
+                    dictTValue['tRollResult'] = f'{roll_expression}={roll_value}'
+                    if roll_value > tmp_skill_value or roll_value >= 96:
                         rd_para_str_2 = f'{tmp_skill_value}+1D10'
                         rd_para_2 = OlivaDiceCore.onedice.RD(rd_para_str_2)
                         rd_para_2.roll()
@@ -6769,6 +6761,8 @@ def unity_reply(plugin_event, Proc):
                         dictStrCustom['strPcSkillEnhanceNotFound'], dictTValue
                     )
                 )
+            if forced_roll is not None:
+                final_reply_parts.append(f'\n指定检定骰点：{forced_roll}')
             replyMsg(plugin_event, ''.join(final_reply_parts))
             return
         elif isMatchWordStart(tmp_reast_str, 'hiy', isCommand=True):
@@ -6837,6 +6831,7 @@ def unity_reply(plugin_event, Proc):
                     OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strForGroupOnly'], dictTValue),
                 )
                 return
+            valDict['tmp_reast_str'] = tmp_reast_str
             OlivaDiceCore.msgReplyModel.replyTEAM_command(plugin_event, Proc, valDict)
         # 关闭该调试性质指令
         elif False and isMatchWordStart(tmp_reast_str, 'rrange', isCommand=True):
