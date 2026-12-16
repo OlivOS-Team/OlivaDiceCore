@@ -298,9 +298,13 @@ def RDDataFormat_default_1step(data: list):
 
 
 def RDDataFormat_default(data: list, mode='default'):
+    if data is None:
+        return ''
+    if type(data) is not list:
+        data = [data]
     res = ''
     for data_this in data:
-        if int == type(data_this):
+        if type(data_this) in (int, float):
             res += str(data_this)
         elif str == type(data_this):
             res += data_this
