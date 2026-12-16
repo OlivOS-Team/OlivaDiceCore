@@ -5,7 +5,7 @@
   "summary": "OlivaDice 核心模块，提供骰子功能与基础管理支持，是绝大多数其他模块的前置依赖。",
   "description": "本模块为OlivaDice的核心模块，提供了所有必须的骰子功能以及基础的管理支持，几乎所有的其它模块都依赖这个模块。",
   "category": "core",
-  "tags": ["olivadice", "dice", "trpg", "core", "跑团与规则", "official"],
+  "tags": ["olivadice", "dice", "trpg", "core", "official"],
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/OlivOS-Team/OlivaDiceCore",
   "repository": "https://github.com/OlivOS-Team/OlivaDiceCore",
