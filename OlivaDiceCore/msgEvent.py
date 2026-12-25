@@ -62,7 +62,7 @@ def getReRxEvent_group_message(src: OlivOS.API.Event, message: str):
                 'nickname': 'Nobody',
                 'user_id': res.data.user_id,
             }
-            res.data.extend = {}
+            res.data.extend = copy.deepcopy(getattr(src.data, 'extend', {}))
     elif type(src.data) is OlivOS.API.Event.group_member_increase:
         res.active = True
         res.data.user_id = src.data.user_id
@@ -109,7 +109,7 @@ def getReRxEvent_private_message(src: OlivOS.API.Event, message: str):
                 'nickname': 'Nobody',
                 'user_id': res.data.user_id,
             }
-            res.data.extend = {}
+            res.data.extend = copy.deepcopy(getattr(src.data, 'extend', {}))
 
     getReRxEvent_message_format(res, target_message)
 
