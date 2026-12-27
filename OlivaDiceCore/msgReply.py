@@ -4420,10 +4420,19 @@ def unity_reply(plugin_event, Proc):
                 export_str = '\n'.join(export_lines)
                 dictTValue['tPcInputCard'] = tmp_pc_name
                 dictTValue['tExport'] = export_str
-                tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                plain_reply = OlivaDiceCore.msgCustomManager.formatReplySTR(
                     dictStrCustom['strPcCardExport'], dictTValue
                 )
-                replyMsg(plugin_event, tmp_reply_str)
+                md_dictTValue = dict(dictTValue)
+                md_dictTValue['tExport'] = '\n\n'.join(wrapMarkdownCodeBlock(line) for line in export_lines)
+                md_reply = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                    dictStrCustom['strPcCardExport'], md_dictTValue
+                )
+                handled = False
+                if md_reply != plain_reply:
+                    handled = replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
+                if not handled:
+                    replyMsg(plugin_event, plain_reply)
                 return
             tmp_reast_str_new = tmp_reast_str
             tmp_reast_str_new_2 = tmp_reast_str
