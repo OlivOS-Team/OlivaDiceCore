@@ -4423,13 +4423,12 @@ def unity_reply(plugin_event, Proc):
                 plain_reply = OlivaDiceCore.msgCustomManager.formatReplySTR(
                     dictStrCustom['strPcCardExport'], dictTValue
                 )
-                md_dictTValue = dict(dictTValue)
-                md_dictTValue['tExport'] = '\n\n'.join(wrapMarkdownCodeBlock(line) for line in export_lines)
-                md_reply = OlivaDiceCore.msgCustomManager.formatReplySTR(
-                    dictStrCustom['strPcCardExport'], md_dictTValue
+                md_export = '\n\n'.join(wrapMarkdownCodeBlock(line) for line in export_lines)
+                md_reply = formatReplyWithMarkdownValue(
+                    dictStrCustom['strPcCardExport'], dictTValue, 'tExport', md_export
                 )
                 handled = False
-                if md_reply != plain_reply:
+                if md_reply != plain_reply and canReplyMarkdownQQGuildv2(plugin_event):
                     handled = replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
                 if not handled:
                     replyMsg(plugin_event, plain_reply)
@@ -7789,17 +7788,29 @@ def wrapMarkdownCodeBlock(content):
     return '%s\n%s\n%s' % (fence, content, fence)
 
 
-def wrapMarkdownLineCodeBlock(content, target):
-    """把文本里独占一行的目标命令包成代码块；找不到独占行则原样返回"""
-    if not target or not isinstance(target, str):
-        return content
-    lines = str(content).split('\n')
-    replaced = False
-    for idx, line in enumerate(lines):
-        if line.strip() == target:
-            lines[idx] = wrapMarkdownCodeBlock(line.strip())
-            replaced = True
-    return '\n'.join(lines) if replaced else content
+def canReplyMarkdownQQGuildv2(plugin_event):
+    """判断当前事件是否可以直接走 qqGuildv2 原生 markdown 接口发送"""
+    try:
+        if plugin_event.platform.get('sdk') != 'qqGuildv2_link':
+            return False
+    except Exception:
+        return False
+    return plugin_event.indeAPI is not None and plugin_event.indeAPI.hasAPI('create_markdown_message')
+
+
+def formatReplyWithMarkdownValue(template, dict_t_value, key, md_value):
+    """把模板里指定变量替换为带换行间隔的 markdown 值后走 formatReplySTR，保证围栏顶格成行"""
+    template_text = str(template).replace('[{%s}]' % key, '{%s}' % key)
+    md_vals = dict(dict_t_value)
+    md_vals[key] = '\n' + str(md_value) + '\n'
+    text = OlivaDiceCore.msgCustomManager.formatReplySTR(template_text, md_vals)
+    lines = []
+    for line in text.split('\n'):
+        stripped = line.strip()
+        if stripped == '' and (not lines or lines[-1] == ''):
+            continue
+        lines.append(stripped)
+    return '\n'.join(lines).strip('\n')
 
 
 def replyMarkdownWithFallback(plugin_event, md_content, plain_message, force_active=False):
@@ -7808,13 +7819,7 @@ def replyMarkdownWithFallback(plugin_event, md_content, plain_message, force_act
     返回 False 表示当前平台不支持该 markdown 直发，调用方需按原路径发送纯文本；
     返回 True 表示已处理（发送成功、请求结果不确定不重发，或明确被拒后已回退纯文本）。
     """
-    try:
-        sdk = plugin_event.platform.get('sdk')
-    except Exception:
-        sdk = None
-    if sdk != 'qqGuildv2_link':
-        return False
-    if plugin_event.indeAPI is None or not plugin_event.indeAPI.hasAPI('create_markdown_message'):
+    if not canReplyMarkdownQQGuildv2(plugin_event):
         return False
 
     plain_message = str(plain_message)
