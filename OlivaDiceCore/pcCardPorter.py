@@ -1243,11 +1243,32 @@ def _exportUser(plugin_event, dictStrCustom, dictTValue, pcHash, args, botHash, 
     if len(codes) == 1:
         dictTValue['tPortCode'] = codes[0]
         dictTValue['tPortLen'] = str(len(codes[0]))
-        _reply(plugin_event, dictStrCustom, dictTValue, 'strPortOutResult')
+        plain_reply = _fmt(dictStrCustom, dictTValue, 'strPortOutResult')
+        template = str(dictStrCustom.get('strPortOutResult', ''))
+        handled = False
+        if '{tPortCode}' in template and OlivaDiceCore.msgReply.canReplyMarkdownQQGuildv2(plugin_event):
+            md_reply = OlivaDiceCore.msgReply.formatReplyWithMarkdownValue(
+                template, dictTValue, 'tPortCode', OlivaDiceCore.msgReply.wrapMarkdownCodeBlock('.port in ' + codes[0])
+            )
+            handled = OlivaDiceCore.msgReply.replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
+        if not handled:
+            OlivaDiceCore.msgReply.replyMsg(plugin_event, plain_reply)
     elif flagSplit:
         dictTValue['tPortPartCount'] = str(len(codes))
         head = _fmt(dictStrCustom, dictTValue, 'strPortOutResultSplit')
-        OlivaDiceCore.msgReply.replyMsg(plugin_event, head + '{SPLIT}' + '{SPLIT}'.join(codes))
+        if OlivaDiceCore.msgReply.canReplyMarkdownQQGuildv2(plugin_event):
+            OlivaDiceCore.msgReply.replyMarkdownWithFallback(plugin_event, head, head)
+            total = len(codes)
+            for idx, code in enumerate(codes, 1):
+                block = OlivaDiceCore.msgReply.wrapMarkdownCodeBlock('.port in ' + code)
+                md_seg = '第%d/%d段：\n%s' % (idx, total, block)
+                OlivaDiceCore.msgReply.replyMarkdownWithFallback(
+                    plugin_event, md_seg, '.port in ' + code, force_active=True
+                )
+                if idx < total:
+                    time.sleep(0.3)
+        else:
+            OlivaDiceCore.msgReply.replyMsg(plugin_event, head + '{SPLIT}' + '{SPLIT}'.join(codes))
     else:
         filePath, fileName = _writePortGuideFile(
             pcHash, codes, botHash, sourcePlatform=sourcePlatform, sourceUserId=sourceUserId
@@ -1378,11 +1399,20 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
         dictPortCode[code]['userId'] = sourceUserId
         dictPortCode[code]['platform'] = sourcePlatform
         dictTValue['tPortCode'] = code
+        dictTValue['tPortCodeCMD'] = '.port pull ' + code
         dictTValue['tPortTTL'] = _ttlText(botHash)
-        if target_pcHash != tmp_pcHash:
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeSameOther')
-        else:
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeSame')
+        str_key = 'strPortCodeSameOther' if target_pcHash != tmp_pcHash else 'strPortCodeSame'
+        plain_reply = _fmt(dictStrCustom, dictTValue, str_key)
+        template = str(dictStrCustom.get(str_key, ''))
+        handled = False
+        if '{tPortCodeCMD}' in template and OlivaDiceCore.msgReply.canReplyMarkdownQQGuildv2(plugin_event):
+            md_block = OlivaDiceCore.msgReply.wrapMarkdownCodeBlock(dictTValue['tPortCodeCMD'])
+            md_reply = OlivaDiceCore.msgReply.formatReplyWithMarkdownValue(
+                template, dictTValue, 'tPortCodeCMD', md_block
+            )
+            handled = OlivaDiceCore.msgReply.replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
+        if not handled:
+            OlivaDiceCore.msgReply.replyMsg(plugin_event, plain_reply)
         return
 
     # ---------- .port pull : 同骰码兑换 ----------

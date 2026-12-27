@@ -4420,10 +4420,18 @@ def unity_reply(plugin_event, Proc):
                 export_str = '\n'.join(export_lines)
                 dictTValue['tPcInputCard'] = tmp_pc_name
                 dictTValue['tExport'] = export_str
-                tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                plain_reply = OlivaDiceCore.msgCustomManager.formatReplySTR(
                     dictStrCustom['strPcCardExport'], dictTValue
                 )
-                replyMsg(plugin_event, tmp_reply_str)
+                md_export = '\n\n'.join(wrapMarkdownCodeBlock(line) for line in export_lines)
+                md_reply = formatReplyWithMarkdownValue(
+                    dictStrCustom['strPcCardExport'], dictTValue, 'tExport', md_export
+                )
+                handled = False
+                if md_reply != plain_reply and canReplyMarkdownQQGuildv2(plugin_event):
+                    handled = replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
+                if not handled:
+                    replyMsg(plugin_event, plain_reply)
                 return
             tmp_reast_str_new = tmp_reast_str
             tmp_reast_str_new_2 = tmp_reast_str
@@ -7769,6 +7777,108 @@ def _replyMsgMarkdownQQGuildv2(plugin_event, message):
         plain_msg = OlivOS.messageAPI.Message_templet('olivos_para', plain_parts)
         return OlivaDiceCore.msgReply.pluginReply(plugin_event, plain_msg.get('old_string'))
     return None
+
+
+def wrapMarkdownCodeBlock(content):
+    """用三反引号围栏把一段内容包成代码块，内容含连续反引号时自动加长围栏"""
+    content = str(content)
+    fence = '```'
+    while fence in content:
+        fence += '`'
+    return '%s\n%s\n%s' % (fence, content, fence)
+
+
+def canReplyMarkdownQQGuildv2(plugin_event):
+    """判断当前事件是否可以直接走 qqGuildv2 原生 markdown 接口发送"""
+    try:
+        if plugin_event.platform.get('sdk') != 'qqGuildv2_link':
+            return False
+    except Exception:
+        return False
+    return plugin_event.indeAPI is not None and plugin_event.indeAPI.hasAPI('create_markdown_message')
+
+
+def formatReplyWithMarkdownValue(template, dict_t_value, key, md_value):
+    """把模板里指定变量替换为带换行间隔的 markdown 值后走 formatReplySTR，保证围栏顶格成行"""
+    template_text = str(template).replace('[{%s}]' % key, '{%s}' % key)
+    md_vals = dict(dict_t_value)
+    md_vals[key] = '\n' + str(md_value) + '\n'
+    text = OlivaDiceCore.msgCustomManager.formatReplySTR(template_text, md_vals)
+    lines = []
+    for line in text.split('\n'):
+        stripped = line.strip()
+        if stripped == '' and (not lines or lines[-1] == ''):
+            continue
+        lines.append(stripped)
+    return '\n'.join(lines).strip('\n')
+
+
+def replyMarkdownWithFallback(plugin_event, md_content, plain_message, force_active=False):
+    """在支持 create_markdown_message 的 qqGuildv2 上直发 markdown 内容
+
+    返回 False 表示当前平台不支持该 markdown 直发，调用方需按原路径发送纯文本；
+    返回 True 表示已处理（发送成功、请求结果不确定不重发，或明确被拒后已回退纯文本）。
+    """
+    if not canReplyMarkdownQQGuildv2(plugin_event):
+        return False
+
+    plain_message = str(plain_message)
+    safe_message = OlivaDiceCore.censorAPI.doCensorReplaceOlivOSSafe(
+        botHash=plugin_event.bot_info.hash, msg=str(md_content)
+    )
+    safe_message = _applyMarkdownHudPrefix(plugin_event, safe_message)
+    if not safe_message:
+        pluginReply(plugin_event, plain_message)
+        return True
+
+    host_id = getattr(plugin_event.data, 'host_id', None)
+    group_id = getattr(plugin_event.data, 'group_id', None)
+    user_id = getattr(plugin_event.data, 'user_id', None)
+    tmp_name = (
+        OlivaDiceCore.msgCustom.dictStrCustomDict.get(plugin_event.bot_info.hash, {}).get('strBotName', '')
+    )
+    OlivaDiceCore.crossHook.dictHookFunc['msgHook'](
+        plugin_event, 'reply', {'name': tmp_name, 'id': plugin_event.bot_info.id}, [host_id, group_id, user_id],
+        safe_message,
+    )
+
+    extend_data = getattr(plugin_event.data, 'extend', {}) or {}
+    flag_from_qq = extend_data.get('flag_from_qq', False)
+    flag_from_direct = extend_data.get('flag_from_direct', False)
+    if flag_from_qq:
+        chat_type = 'qq_private' if flag_from_direct else 'qq_group'
+        chat_id = user_id if flag_from_direct else group_id
+    else:
+        chat_type = 'guild_private' if flag_from_direct else 'guild_channel'
+        chat_id = extend_data.get('host_group_id') if flag_from_direct else group_id
+
+    msg_id = None if force_active else extend_data.get('reply_msg_id')
+    try:
+        result = plugin_event.indeAPI.create_markdown_message(
+            chat_type=chat_type,
+            chat_id=chat_id,
+            markdown={'content': safe_message},
+            msg_id=msg_id,
+            quote_msg_id=None,
+            force_active=force_active,
+        )
+    except Exception:
+        # 请求发出后异常，平台可能已经收下，不再补发避免重复
+        return True
+    if isinstance(result, dict) and result.get('active', False):
+        return True
+    result_data = result.get('data') if isinstance(result, dict) else None
+    status = result_data.get('http_status') if isinstance(result_data, dict) else None
+    if isinstance(status, int) and status >= 500:
+        return True
+    if isinstance(status, int):
+        # 明确被平台拒绝（如 4xx），补发原始纯文本兜底
+        pluginReply(plugin_event, plain_message)
+        return True
+    # 无 http_status 时仅本地校验/参数错误能确定未发出，其余视为结果不确定不重发
+    if isinstance(result_data, dict) and result_data.get('error'):
+        pluginReply(plugin_event, plain_message)
+    return True
 
 
 def sendMsgByEvent(plugin_event, message, target_id, target_type, host_id=None):
