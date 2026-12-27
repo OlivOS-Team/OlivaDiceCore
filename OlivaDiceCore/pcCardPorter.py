@@ -1380,16 +1380,14 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
         dictTValue['tPortCode'] = code
         dictTValue['tPortCodeCMD'] = '.port pull ' + code
         dictTValue['tPortTTL'] = _ttlText(botHash)
-        if target_pcHash != tmp_pcHash:
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeSameOther')
-        else:
-            plain_reply = _fmt(dictStrCustom, dictTValue, 'strPortCodeSame')
-            md_reply = OlivaDiceCore.msgReply.wrapMarkdownLineCodeBlock(plain_reply, dictTValue['tPortCodeCMD'])
-            handled = False
-            if md_reply != plain_reply:
-                handled = OlivaDiceCore.msgReply.replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
-            if not handled:
-                OlivaDiceCore.msgReply.replyMsg(plugin_event, plain_reply)
+        str_key = 'strPortCodeSameOther' if target_pcHash != tmp_pcHash else 'strPortCodeSame'
+        plain_reply = _fmt(dictStrCustom, dictTValue, str_key)
+        md_reply = OlivaDiceCore.msgReply.wrapMarkdownLineCodeBlock(plain_reply, dictTValue['tPortCodeCMD'])
+        handled = False
+        if md_reply != plain_reply:
+            handled = OlivaDiceCore.msgReply.replyMarkdownWithFallback(plugin_event, md_reply, plain_reply)
+        if not handled:
+            OlivaDiceCore.msgReply.replyMsg(plugin_event, plain_reply)
         return
 
     # ---------- .port pull : 同骰码兑换 ----------
