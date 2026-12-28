@@ -98,7 +98,7 @@ def _remember(key, value, stamp):
     dataWatch.track(_path(*key), stamp)
 
 
-def _readCard(host, kind, name):
+def _readCard(host, kind, name, verify=False):
     key = host, kind, name
     path = _path(*key)
     stamp = storage.fileStamp(path)
@@ -107,6 +107,8 @@ def _readCard(host, kind, name):
     except ValueError:
         _invalid.add(key)
         raise
+    if verify and storage.fileStamp(path) != stamp:
+        raise OSError('读取期间人物卡发生变化')
     if value is None:
         value = {}
         stamp = None
@@ -314,6 +316,9 @@ def cardFileStates():
     for (host, kind, name), (stamp, _) in _baselines.items():
         if stamp is not None:
             states.setdefault((host, kind), {})[name] = stamp
+    # None 只表示不必读取正文的冷卡。首次加载就损坏的热卡可能根本没有有效基线。
+    for host, kind, name in _invalid:
+        states.setdefault((host, kind), {})[name] = False
     return states
 
 
@@ -374,7 +379,7 @@ def refreshCardFile(host, kind, name):
             dataPcCardSave(host, name, (kind,))
         return
     try:
-        value = _readCard(*key)
+        value = _readCard(*key, verify=True)
     except ValueError:
         return
     store[name] = value

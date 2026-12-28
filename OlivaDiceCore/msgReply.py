@@ -38,6 +38,7 @@ def globalLog(level, message, segment):
         logProc(OlivaDiceCore.data.global_Proc, level, message, segment)
 
 
+@OlivaDiceCore.dataWatch.initializing()
 def unity_init(plugin_event, Proc):
     OlivaDiceCore.data.global_Proc = Proc
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
@@ -89,6 +90,7 @@ def unity_init(plugin_event, Proc):
     logProc(Proc, 2, tmp_log_str, [('OlivaDice', 'default'), ('Init', 'default')])
 
 
+@OlivaDiceCore.dataWatch.initializing()
 def unity_init_after(plugin_event, Proc):
     OlivaDiceCore.msgCustomManager.pruneAndSaveMsgCustom()
     OlivaDiceCore.configCache.start(Proc.Proc_data['bot_info_dict'])
@@ -112,8 +114,10 @@ def unity_init_after(plugin_event, Proc):
                 if res_data['active']:
                     OlivaDiceCore.msgCustom.dictStrCustomDict[bot_info_this]['strBotName'] = res_data['data']['name']
     OlivaDiceCore.resourceCache.start(Proc.Proc_data['bot_info_dict'])
+    OlivaDiceCore.dataWatch.activate()
 
 
+@OlivaDiceCore.dataWatch.saving()
 def unity_save(plugin_event, Proc):
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
@@ -134,7 +138,6 @@ def unity_save(plugin_event, Proc):
                      if isinstance(store, OlivaDiceCore.lazyDataStore.LazyStore))
         logProc(Proc, 2, f'已加载用户 {users.loadedCount()}/{len(users)}，人物卡 {loaded}/'
                 f'{OlivaDiceCore.pcCard.dataPcCardTotalCount()}', [('OlivaDice', 'default'), ('Save', 'default')])
-    OlivaDiceCore.dataWatch.close()
 
 
 def _commitConfig(event, commit, *args, **kwargs):

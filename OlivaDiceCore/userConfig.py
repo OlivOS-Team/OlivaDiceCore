@@ -561,13 +561,17 @@ def _publish(key, files, record):
 
 
 def refreshUserFile(botHash, userHash):
-    """刷新单个用户的全部已知副本，也处理目录删除和通知合并导致的多副本同时变化。"""
+    refreshUserFiles((botHash,), userHash)
+
+
+def refreshUserFiles(accounts, userHash):
+    """一次确认同一用户的已知副本和本批新发现的副本，只发布最终生效的账号。"""
     with storage.ioLock, gUserConfigLock:
         key = userHash
         old = _files.sources.get(key, {})
         files = old.copy()
-        if botHash not in files:
-            files[botHash] = None
+        for bot in accounts:
+            files.setdefault(bot, None)
         changed = {}
         for bot in tuple(files):
             stamp = storage.fileStamp(_path(bot, key))
