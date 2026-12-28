@@ -20,7 +20,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import OlivaDiceCore
 from . import lazyDataStore as storage
@@ -39,6 +39,9 @@ _CHECK_INTERVAL = 30
 _RECONCILE_INTERVAL = 300
 _BATCH = 512
 _MAX_PENDING = 8192
+# 每两秒给锁外枚举约 15 ms，避免大目录在下一次周期仍未走完；单次系统调用不能抢占。
+_SCAN_SECONDS = 0.015
+_DRAIN_SECONDS = 0.005
 
 
 class _DirectoryChanges:
@@ -318,62 +321,73 @@ def _queue(parts, listener=None, now=None):
         _pending[key] = None
 
 
-def _checkFolder(folder, parts, known):
-    # 删除事件在完整枚举成功后才发布，避免将暂时无法读取的目录误认为已清空。
-    remaining = set(known)
+def _checkFolder(folder, parts, remaining):
+    # remaining 是本轮独占的浅快照，边走边删，避免再复制整目录的键集合。
     cold = None
     if len(parts) == 3 and parts[-1] != 'data':
         store = OlivaDiceCore.pcCard.cardStore(parts[-1]).get(parts[0])
         if isinstance(store, storage.LazyStore):
             cold = store
     try:
-        with os.scandir(folder) as entries:
+        try:
+            listing = os.scandir(folder)
+        except FileNotFoundError:
+            listing = nullcontext(())
+        with listing as entries:
             for entry in entries:
                 name = entry.name
-                if name.endswith('.tmp') or not entry.is_file():
-                    continue
-                remaining.discard(name)
-                if cold is not None and name in cold and not cold.isLoaded(name):
-                    yield
-                    continue
-                stamp = OlivaDiceCore.dataLoadCache.getEntryKey(entry)
-                if stamp and (name not in known or known[name] not in (None, stamp)):
-                    _queue((*parts, name))
-                    track(entry.path, stamp)
+                if not name.endswith('.tmp') and entry.is_file():
+                    before = remaining.pop(name, False)
+                    if cold is None or name not in cold or cold.isLoaded(name):
+                        stamp = OlivaDiceCore.dataLoadCache.getEntryKey(entry)
+                        if stamp and before not in (None, stamp):
+                            _queue((*parts, name))
+                            if not nativeActive():
+                                with storage.ioLock:
+                                    track(entry.path, stamp)
                 yield
-    except FileNotFoundError:
-        pass
     except OSError as exc:
         storage.warn(f'目录核对失败：{folder} ({exc.errno})')
         return
+    # 正常走完或目录消失才检查删除。刷新时重新读取当前文件状态，不按快照直接删记录。
     for name in remaining:
         _queue((*parts, name))
-        known.pop(name, None)
+        if not nativeActive():
+            with storage.ioLock:
+                _known.get(folder, {}).pop(name, None)
         yield
 
 
 def _reconcile(force):
     root = OlivaDiceCore.data.dataDirRoot
+    hosts = set()
     with os.scandir(root) as entries:
-        hosts = {entry.name for entry in entries if entry.is_dir()}
+        for entry in entries:
+            if entry.is_dir():
+                hosts.add(entry.name)
+            yield
     if force:
-        # 只在通知溢出或整个目录被移动时生成对照表，不将十几万未变文件放进事件队列。
-        users = OlivaDiceCore.userConfig.userFileStates()
-        cards = OlivaDiceCore.pcCard.cardFileStates()
+        users = yield from OlivaDiceCore.userConfig.collectUserFileStates()
+        cards = yield from OlivaDiceCore.pcCard.collectCardFileStates()
         hosts.update(users)
         hosts.update(host for host, _ in cards)
-    hosts.update(OlivaDiceCore.pcCard.dictPcCardData)
-    hosts.update(os.path.relpath(folder, root).split(os.sep)[0] for folder in _known)
+    with storage.ioLock:
+        hosts.update(OlivaDiceCore.pcCard.dictPcCardData)
+        tracked = tuple(_known)
+    hosts.update(os.path.relpath(folder, root).split(os.sep)[0] for folder in tracked)
     for host in hosts:
         for parts in [(host, 'user')] + [(host, 'pcCard', kind) for kind in OlivaDiceCore.pcCard.cardTypes]:
             directory = os.path.normpath(os.path.join(root, *parts))
             if force:
                 known = users.pop(host, {}) if parts[1] == 'user' else cards.pop((host, parts[-1]), {})
                 if not nativeActive():
-                    _known[directory] = known
+                    with storage.ioLock:
+                        _known[directory] = known.copy()
             else:
-                known = _known.get(directory, {})
+                with storage.ioLock:
+                    known = _known.get(directory, {}).copy()
             yield from _checkFolder(directory, parts, known)
+            yield
 
 
 def _notify(changes, listener=None):
@@ -413,9 +427,12 @@ def _collect():
         _rescan = False
     if _scan is not None and len(_pending) < _BATCH:
         try:
+            deadline = time.perf_counter() + _SCAN_SECONDS
             for _ in range(4096):
                 if next(_scan, False) is False:
                     _scan = None
+                    break
+                if time.perf_counter() >= deadline or len(_pending) >= _BATCH:
                     break
         except OSError:
             _scan = None
@@ -461,7 +478,7 @@ def _refreshFile(key, copies):
 def _drain(queue, limit):
     if not queue:
         return
-    deadline = time.monotonic() + 0.05
+    deadline = time.perf_counter() + _DRAIN_SECONDS
     for _ in range(min(limit, len(queue))):
         key = next(iter(queue))
         copies = queue[key]
@@ -474,13 +491,13 @@ def _drain(queue, limit):
                 del queue[key]
         else:
             _refreshFile(key, copies)
-        if time.monotonic() >= deadline:
+        if time.perf_counter() >= deadline:
             break
 
 
 def _pollFiles():
-    with storage.ioLock:
-        _collect()
+    # _pollLock 串行推进核对，目录 I/O 不占业务写锁。只有做快照和应用实际变更时短暂加锁。
+    _collect()
     # 重试不能占用新变化的名额，也不能因一批长期被占用的文件卡住目录枚举。
     _drain(_retry, 32)
     _drain(_pending, _BATCH)

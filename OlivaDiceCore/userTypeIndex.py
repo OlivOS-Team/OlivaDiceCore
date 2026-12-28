@@ -24,29 +24,81 @@ from collections import Counter
 
 from . import lazyDataStore
 
+_MAX_LOG_BYTES = 1024 * 1024
+
+
+def _encode(rows, seed=0):
+    payload = b'[1,' + json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    checksum = zlib.crc32(payload, seed)
+    return payload + b',%d]' % checksum, checksum
+
+
+def _decode(raw, seed=0):
+    version, rows, checksum = json.loads(raw)
+    if version != 1 or not isinstance(rows, dict) or not isinstance(checksum, int):
+        raise ValueError('版本或格式错误')
+    if checksum != zlib.crc32(memoryview(raw)[:raw.rfind(b',')], seed):
+        raise ValueError('校验错误')
+    return rows, checksum
+
+
+def _identity(path):
+    stat = os.stat(path)
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
 
 class UserTypeIndex:
     def __init__(self, cacheDir):
         self.path = os.path.join(cacheDir, 'userTypeIndex.json')
-        self.dirty = False
+        self.logPath = self.path + '.log'
         self.lastFlush = time.monotonic()
+        self._retryAfter = 0
+        self._base = None
+        self._log = None
+        self._pending = {}
         self.rows = self._read()
+
+    @property
+    def dirty(self):
+        return self._base is None or bool(self._pending)
+
+    def _bind(self, checksum):
+        # 主文件仍是 v1。增量校验串联主文件身份、内容和前序批次，换代后遗留的日志不能回放。
+        self._base = _identity(self.path)
+        self._checksum = zlib.crc32(str(self._base).encode(), checksum)
 
     def _read(self):
         try:
             with open(self.path, 'rb') as stream:
-                raw = stream.read()
-            # 对紧凑 JSON 前缀做校验，避免内容受损后仍是合法 JSON，造成无声的计数偏差。
-            version, rows, checksum = json.loads(raw)
-            if version != 1 or not isinstance(rows, dict) or checksum != zlib.crc32(memoryview(raw)[:raw.rfind(b',')]):
-                raise ValueError('版本或校验错误')
-            return rows
+                rows, checksum = _decode(stream.read())
+            self._bind(checksum)
         except FileNotFoundError:
-            pass
+            return {}
         except (OSError, ValueError, TypeError, RecursionError) as exc:
             lazyDataStore.warn(f'用户统计索引不可用，将重新构建：{type(exc).__name__}')
-        self.dirty = True
-        return {}
+            return {}
+
+        try:
+            self._log = _identity(self.logPath)
+            if self._log[2] > _MAX_LOG_BYTES:
+                raise ValueError('增量日志过大')
+            with open(self.logPath, 'rb') as stream:
+                for line in stream:
+                    if not line.endswith(b'\n'):
+                        raise ValueError('增量记录不完整')
+                    changes, self._checksum = _decode(line, self._checksum)
+                    for key, row in changes.items():
+                        if row is None:
+                            rows.pop(key, None)
+                        else:
+                            rows[key] = row
+        except FileNotFoundError:
+            self._log = None
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            # 保留已校验的前缀。启动扫描会补读差异，再整体提交，不能继续往坏尾之后追加。
+            self._base = None
+            lazyDataStore.warn(f'用户统计增量不可用，将重新合并：{type(exc).__name__}')
+        return rows
 
     def matches(self, key, bot, stamp):
         row = self.rows.get(key)
@@ -56,24 +108,59 @@ class UserTypeIndex:
         # 要保留无 userType 的账号成员，账号导入需区分「没有此账号」和「有账号、无类型」。
         types = {name: entry.get('userType') if type(entry) is dict else None for name, entry in record.items()}
         self.rows[key] = [bot, *stamp, types]
-        self.dirty = True
+        if self._base is not None:
+            self._pending[key] = self.rows[key]
 
     def forget(self, key):
-        if self.rows.pop(key, None) is not None:
-            self.dirty = True
+        if self.rows.pop(key, None) is not None and self._base is not None:
+            self._pending[key] = None
+
+    def _compact(self):
+        payload, checksum = _encode(self.rows)
+        lazyDataStore.atomicBytes(self.path, payload)
+        self._bind(checksum)
+        self._log = None
+        try:
+            os.unlink(self.logPath)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            lazyDataStore.warn(f'用户统计旧增量清理失败：{type(exc).__name__}')
+
+    def _append(self):
+        try:
+            if _identity(self.path) != self._base or (self._log is not None and _identity(self.logPath) != self._log):
+                return False
+        except FileNotFoundError:
+            return False
+        payload, checksum = _encode(self._pending, self._checksum)
+        size = self._log[2] if self._log is not None else 0
+        if size + len(payload) + 1 > _MAX_LOG_BYTES:
+            return False
+        with open(self.logPath, 'ab' if size else 'wb') as stream:
+            stream.write(payload + b'\n')
+        self._log = _identity(self.logPath)
+        if self._log[2] != size + len(payload) + 1:
+            raise OSError('增量写入不完整')
+        self._checksum = checksum
+        return True
 
     def flush(self, force=False):
-        # 只有已提交的文件进入索引。批量合并刷新；万一退出前未写，启动时按文件状态补读差异。
-        if not self.dirty or (not force and time.monotonic() - self.lastFlush < 60):
+        # 调用方持 ioLock。force 只跳过刷新间隔，保存和备份也只提交本批最终状态。
+        if not self.dirty or (not force and time.monotonic() < max(self.lastFlush + 60, self._retryAfter)):
             return
-        self.lastFlush = time.monotonic()
         try:
-            payload = b'[1,' + json.dumps(self.rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-            lazyDataStore.atomicBytes(self.path, payload + b',%d]' % zlib.crc32(payload))
-        except (OSError, ValueError) as exc:
+            if self._base is None or not self._append():
+                self._compact()
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            # 失败后退避，不能在磁盘不可写时每两秒序列化整库。显式保存仍可立即重试。
+            self._base = None
+            self._pending.clear()
+            self._retryAfter = time.monotonic() + 60
             lazyDataStore.warn(f'用户统计索引写入失败，将稍后重试：{type(exc).__name__}')
         else:
-            self.dirty = False
+            self._pending.clear()
+            self.lastFlush = time.monotonic()
 
 
 def countRecords(records, userType, botHash):

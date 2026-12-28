@@ -308,17 +308,33 @@ def replaceHost(host):
         raise
 
 
-def cardFileStates():
-    """冷卡只需识别主文件的增删。已有值才需要核对正文是否改变。"""
+def collectCardFileStates():
+    """冷卡仅需主文件键；热卡分批快照，目录枚举不占用业务锁。"""
     states = {}
-    for host, store in dictPcCardData.items():
-        states[host, 'data'] = dict.fromkeys(store)
-    for (host, kind, name), (stamp, _) in _baselines.items():
-        if stamp is not None:
-            states.setdefault((host, kind), {})[name] = stamp
+    with storage.ioLock:
+        hosts = tuple(dictPcCardData)
+    for host in hosts:
+        with storage.ioLock:
+            store = dictPcCardData.get(host, ())
+            names = iter(store) if isinstance(store, storage.LazyStore) else tuple(store)
+        states[host, 'data'] = dict.fromkeys(names)
+        yield
+    with storage.ioLock:
+        keys = tuple(_baselines)
+    for offset in range(0, len(keys), 256):
+        with storage.ioLock:
+            for key in keys[offset:offset + 256]:
+                base = _baselines.get(key)
+                if base and base[0] is not None:
+                    host, kind, name = key
+                    states.setdefault((host, kind), {})[name] = base[0]
+        yield
     # None 只表示不必读取正文的冷卡。首次加载就损坏的热卡可能根本没有有效基线。
-    for host, kind, name in _invalid:
+    with storage.ioLock:
+        invalid = tuple(_invalid)
+    for host, kind, name in invalid:
         states.setdefault((host, kind), {})[name] = False
+        yield
     return states
 
 
