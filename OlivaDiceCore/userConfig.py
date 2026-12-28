@@ -416,12 +416,20 @@ def readUserConfig():
         listUserConfigDataUpdate.clear()
 
 
-def userFileStates():
-    """目录通知溢出时按账号转置现有索引，避免对每个用户单独 stat。调用方持 ioLock。"""
+def collectUserFileStates():
+    """分块转置用户索引。每批结束先释放业务锁，再让调度器判断本轮是否到期。"""
     states = {}
-    for key, files in _files.sources.items():
-        for bot, stamp in files.items():
-            states.setdefault(bot, {})[key] = stamp
+    with storage.ioLock:
+        sources = _files.sources
+        keys = tuple(sources)
+    for offset in range(0, len(keys), 256):
+        with storage.ioLock:
+            for key in keys[offset:offset + 256]:
+                files = sources.get(key)
+                if files:
+                    for bot, stamp in files.items():
+                        states.setdefault(bot, {})[key] = stamp
+        yield
     return states
 
 
