@@ -14,15 +14,17 @@ _  / / /_  /  __  / __ | / /__  /| |_  / / /__  / _  /    __  __/
 @Desc      :   None
 """
 
-import OlivaDiceCore
-
-import json
 import copy
-import tempfile
+import hashlib
+import json
+import os
 import threading
 import time
-import hashlib
-import os
+import zlib
+
+import OlivaDiceCore
+from . import dataWatch, userTypeIndex
+from . import lazyDataStore as storage
 
 dictUserConfigData = {}
 listUserConfigDataUpdate = []
@@ -30,7 +32,7 @@ listUserConfigDataUpdate = []
 gMsgCount = 0
 
 gMsgCountLock = threading.Lock()
-gUserConfigLock = threading.Lock()
+gUserConfigLock = threading.RLock()
 
 dictUserConfigDefault = {'userId': None, 'lastHit': None}
 
@@ -109,32 +111,36 @@ def getRedirectedBotHash(botHash, dataKey=None, forceNoRedirect=False):
     return botHash
 
 
+def _markDirty(key):
+    if key not in listUserConfigDataUpdate:
+        listUserConfigDataUpdate.append(key)
+
+
+def _editEntry(userId, userType, platform, botHash):
+    key = getUserHash(userId, userType, platform)
+    if key not in dictUserConfigData:
+        dictUserConfigData[key] = {}
+    record = dictUserConfigData[key]
+    if botHash not in record:
+        record[botHash] = {}
+    entry = record[botHash]
+    if not isinstance(entry, dict) or ('configNote' in entry and not isinstance(entry['configNote'], dict)):
+        raise ValueError(f'用户记录格式错误：{botHash}/{key}')
+    entry.update(userId=userId, userType=userType, platform=platform)
+    _markDirty(key)
+    return entry
+
+
 def setUserConfigByKey(userId, userType, platform, userConfigKey, userConfigValue, botHash, forceNoRedirect=False):
-    userConfigNoteKey = 'configNote'
     if userConfigKey not in dictUserConfigNoteDefault:
         return
-    # 应用重定向逻辑（纯读取，留在锁外，避免与 console 的锁形成锁序依赖）
-    redirectedBotHash = getRedirectedBotHash(botHash, userConfigKey, forceNoRedirect)
-    userHash = getUserHash(userId=userId, userType=userType, platform=platform)
-    # OlivOS 在线程池中并发派发插件事件，此处必须与写盘快照互斥
-    gUserConfigLock.acquire()
-    try:
-        if userHash not in listUserConfigDataUpdate:
-            listUserConfigDataUpdate.append(userHash)
-        if userHash not in dictUserConfigData:
-            dictUserConfigData[userHash] = {}
-        if redirectedBotHash not in dictUserConfigData[userHash]:
-            dictUserConfigData[userHash][redirectedBotHash] = {}
-        if userConfigNoteKey not in dictUserConfigData[userHash][redirectedBotHash]:
-            dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey] = {}
-        dictUserConfigData[userHash][redirectedBotHash]['userId'] = userId
-        dictUserConfigData[userHash][redirectedBotHash]['userType'] = userType
-        dictUserConfigData[userHash][redirectedBotHash]['platform'] = platform
-        if 'lastHit' not in dictUserConfigData[userHash][redirectedBotHash]:
-            dictUserConfigData[userHash][redirectedBotHash]['lastHit'] = dictUserConfigDefault['lastHit']
-        dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey][userConfigKey] = userConfigValue
-    finally:
-        gUserConfigLock.release()
+    redirected = getRedirectedBotHash(botHash, userConfigKey, forceNoRedirect)
+    with gUserConfigLock:
+        entry = _editEntry(userId, userType, platform, redirected)
+        entry.setdefault('lastHit', dictUserConfigDefault['lastHit'])
+        if 'configNote' not in entry:
+            entry['configNote'] = {}
+        entry['configNote'][userConfigKey] = userConfigValue
 
 
 dictConfigKeyToConsoleSwitchMapping = {'showDefault': 'defaultShowDefault', 'autoSnEnabled': 'defaultAutoSn'}
@@ -149,191 +155,65 @@ def getDefaultValueByConfigKey(userConfigKey):
         consoleSwitchValue = OlivaDiceCore.console.getConsoleSwitchByHash(consoleSwitchKey, 'unity')
         if consoleSwitchValue is not None:
             return consoleSwitchValue == 1
-    if userConfigKey in dictUserConfigNoteDefault:
-        return dictUserConfigNoteDefault[userConfigKey]
-    return False
+    value = dictUserConfigNoteDefault.get(userConfigKey, False)
+    return copy.deepcopy(value) if isinstance(value, (list, dict)) else value
 
 
 def getUserConfigByKey(userId, userType, platform, userConfigKey, botHash, default=None, forceNoRedirect=False):
-    userConfigNoteKey = 'configNote'
-    userConfigValue = default if default is not None else False
-    if userConfigKey in dictUserConfigNoteDefault and default is None:
-        userConfigValue = getDefaultValueByConfigKey(userConfigKey)
-    # 应用重定向逻辑
-    redirectedBotHash = getRedirectedBotHash(botHash, userConfigKey, forceNoRedirect)
-    userHash = getUserHash(userId=userId, userType=userType, platform=platform)
-    if userHash in dictUserConfigData:
-        if redirectedBotHash in dictUserConfigData[userHash]:
-            if userConfigNoteKey in dictUserConfigData[userHash][redirectedBotHash]:
-                if userConfigKey in dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey]:
-                    userConfigValue = dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey][userConfigKey]
-    return userConfigValue
+    key = getUserHash(userId, userType, platform)
+    return _getNote(key, userConfigKey, botHash, forceNoRedirect, default)
 
 
 def getUserConfigByKeyWithHash(userHash, userConfigKey, botHash, forceNoRedirect=False):
-    userConfigNoteKey = 'configNote'
-    userConfigValue = False
-    if userConfigKey in dictUserConfigNoteDefault:
-        userConfigValue = getDefaultValueByConfigKey(userConfigKey)
-    # 应用重定向逻辑
-    redirectedBotHash = getRedirectedBotHash(botHash, userConfigKey, forceNoRedirect)
-    if userHash in dictUserConfigData:
-        if redirectedBotHash in dictUserConfigData[userHash]:
-            if userConfigNoteKey in dictUserConfigData[userHash][redirectedBotHash]:
-                if userConfigKey in dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey]:
-                    userConfigValue = dictUserConfigData[userHash][redirectedBotHash][userConfigNoteKey][userConfigKey]
-    return userConfigValue
+    return _getNote(userHash, userConfigKey, botHash, forceNoRedirect, None)
+
+
+def _getNote(userHash, userConfigKey, botHash, forceNoRedirect, default):
+    redirected = getRedirectedBotHash(botHash, userConfigKey, forceNoRedirect)
+    with gUserConfigLock:
+        record = dictUserConfigData.get(userHash)
+        entry = record.get(redirected) if record else None
+        note = entry.get('configNote') if isinstance(entry, dict) else None
+        if isinstance(note, dict) and userConfigKey in note:
+            return note[userConfigKey]
+    return getDefaultValueByConfigKey(userConfigKey) if default is None else default
 
 
 def getUserDataByKeyWithHash(userHash, userDataKey, botHash):
-    userDataValue = None
-    if userDataKey in dictUserConfigDefault:
-        userDataValue = dictUserConfigDefault[userDataKey]
-    # 应用重定向逻辑
-    redirectedBotHash = getRedirectedBotHash(botHash, userDataKey)
-    if userHash in dictUserConfigData:
-        if redirectedBotHash in dictUserConfigData[userHash]:
-            if userDataKey in dictUserConfigData[userHash][redirectedBotHash]:
-                userDataValue = dictUserConfigData[userHash][redirectedBotHash][userDataKey]
-    return userDataValue
+    redirected = getRedirectedBotHash(botHash, userDataKey)
+    with gUserConfigLock:
+        record = dictUserConfigData.get(userHash)
+        entry = record.get(redirected) if record else None
+        default = dictUserConfigDefault.get(userDataKey)
+        return entry.get(userDataKey, default) if isinstance(entry, dict) else default
 
 
 # basic
 def setMsgCount():
     global gMsgCount
-    gMsgCountLock.acquire()
-    gMsgCount -= 1
-    gMsgCountLock.release()
+    with gMsgCountLock:
+        gMsgCount -= 1
 
 
 def releaseUnityMsgCount(data, botHash, flagForceWrite=False):
     global gMsgCount
-    global listUserConfigDataUpdate
-    flag_need_release = False
-    tmp_dictUserConfigData = {}
-    gMsgCountLock.acquire()
-    if gMsgCount <= 0:
-        gMsgCount = OlivaDiceCore.console.getConsoleSwitchByHash('userConfigCount')
-        flag_need_release = True
-    gMsgCountLock.release()
-    gUserConfigLock.acquire()
-    try:
-        for data_this in data:
-            [userId, userType, platform] = data_this
-            tmp_UserHash = getUserHash(userId, userType, platform)
-            if tmp_UserHash not in listUserConfigDataUpdate:
-                listUserConfigDataUpdate.append(tmp_UserHash)
-            if tmp_UserHash not in dictUserConfigData:
-                dictUserConfigData[tmp_UserHash] = {}
-            if botHash not in dictUserConfigData[tmp_UserHash]:
-                dictUserConfigData[tmp_UserHash][botHash] = {}
-            dictUserConfigData[tmp_UserHash][botHash]['userId'] = userId
-            dictUserConfigData[tmp_UserHash][botHash]['userType'] = userType
-            dictUserConfigData[tmp_UserHash][botHash]['platform'] = platform
-            dictUserConfigData[tmp_UserHash][botHash]['lastHit'] = int(time.time())
-        if flag_need_release or flagForceWrite:
-            # 锁内只做快照，且必须逐条深拷贝：浅拷贝得到的仍是同一份内层 dict，
-            # 锁一释放就会被并发写入改动，序列化时可能抛 RuntimeError 或写出不一致内容
-            tmp_listUserConfigDataUpdate = list(listUserConfigDataUpdate)
-            tmp_dictUserConfigData = {
-                tmp_userHash: copy.deepcopy(dictUserConfigData[tmp_userHash])
-                for tmp_userHash in tmp_listUserConfigDataUpdate
-                if tmp_userHash in dictUserConfigData
-            }
-            listUserConfigDataUpdate = []
-    finally:
-        gUserConfigLock.release()
-    if flag_need_release or flagForceWrite:
-        writeUserConfig(tmp_dictUserConfigData, tmp_listUserConfigDataUpdate)
-
-
-# io
-def writeUserConfigDataAtomic(userConfigDataPath, data):
-    """同目录临时文件 + 原子替换，避免写入中断或并发写导致 JSON 残缺"""
-    userConfigDataDir = os.path.dirname(userConfigDataPath)
-    releaseDir(userConfigDataDir)
-    jsonStr = json.dumps(data, ensure_ascii=False, indent=4)
-    tmp_fd, tmpPath = tempfile.mkstemp(
-        dir=userConfigDataDir, prefix=os.path.basename(userConfigDataPath) + '.', suffix='.tmp'
-    )
-    try:
-        with os.fdopen(tmp_fd, 'w', encoding='utf-8') as tmpPath_f:
-            tmpPath_f.write(jsonStr)
-        # Windows 下目标文件正被其他进程打开（杀毒扫描、备份等）时 os.replace 会失败，
-        # 短暂重试；仍失败则退化为直接写入，避免整次配置更新丢失
-        for tmp_retry in range(5):
+    with gMsgCountLock:
+        due = gMsgCount <= 0
+        if due:
+            gMsgCount = OlivaDiceCore.console.getConsoleSwitchByHash('userConfigCount')
+    with gUserConfigLock:
+        for userId, userType, platform in data:
+            # lastHit 始终写实际收到消息的账号，不参与主从重定向。
+            _editEntry(userId, userType, platform, botHash)['lastHit'] = int(time.time())
+    if due or flagForceWrite:
+        with storage.ioLock:
             try:
-                os.replace(tmpPath, userConfigDataPath)
-                return
-            except PermissionError:
-                if tmp_retry >= 4:
-                    with open(userConfigDataPath, 'w', encoding='utf-8') as userConfigDataPath_f:
-                        userConfigDataPath_f.write(jsonStr)
-                    return
-                time.sleep(0.02)
-    finally:
-        if os.path.exists(tmpPath):
-            try:
-                os.unlink(tmpPath)
-            except OSError:
-                pass
-
-
-def writeUserConfig(data, updateList):
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    for data_this in updateList:
-        if data_this in data:
-            userHash = data_this
-            for data_userHash_this in data[userHash]:
-                botHash = data_userHash_this
-                releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-                releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user')
-                userConfigDataPath = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user/' + userHash
-                writeUserConfigDataAtomic(userConfigDataPath, data[userHash])
-
-
-def writeUserConfigByUserHash(userHash):
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    gUserConfigLock.acquire()
-    try:
-        tmp_dictUserConfigData_this = None
-        if userHash in dictUserConfigData:
-            tmp_dictUserConfigData_this = copy.deepcopy(dictUserConfigData[userHash])
-    finally:
-        gUserConfigLock.release()
-    if tmp_dictUserConfigData_this is not None:
-        for tmp_dictUserConfigData_this_this in tmp_dictUserConfigData_this:
-            botHash = tmp_dictUserConfigData_this_this
-            releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-            releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user')
-            userConfigDataPath = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user/' + userHash
-            writeUserConfigDataAtomic(userConfigDataPath, tmp_dictUserConfigData_this)
-
-
-def readUserConfig():
-    # 通过 dataLoadCache 快照跳过未变化文件的打开与读取，加载结果与逐个读取一致
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    snapshot = OlivaDiceCore.dataLoadCache.DataLoadSnapshot('userConfig', '用户记录')
-    with OlivaDiceCore.dataLoadCache.pauseGC():
-        botHash_list = os.listdir(OlivaDiceCore.data.dataDirRoot)
-        for botHash_list_this in botHash_list:
-            botHash = botHash_list_this
-            releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-            releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user')
-            userConfigDataDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/user'
-            userHash_list, userHash_entries = OlivaDiceCore.dataLoadCache.scanDir(userConfigDataDir)
-            for userHash_list_this in userHash_list:
-                userHash = userHash_list_this
-                userConfigDataFile = userHash
-                userConfigDataPath = userConfigDataDir + '/' + userConfigDataFile
-                if userHash not in dictUserConfigData:
-                    dictUserConfigData[userHash] = {}
-                dictUserConfigData[userHash] = snapshot.load(
-                    userConfigDataPath,
-                    OlivaDiceCore.dataLoadCache.getScanEntry(userHash_entries, userHash),
-                    f'{botHash}/{userConfigDataFile}',
-                )
-    snapshot.finish()
+                _writePending(dictUserConfigData, listUserConfigDataUpdate, raiseErrors=flagForceWrite)
+            finally:
+                if flagForceWrite:
+                    flushUserIndex()
+                else:
+                    pollUserChanges()
 
 
 def jsonDataLoadSafe(data_f, dataType, dataName):
@@ -357,23 +237,13 @@ def dataUserConfigLoadAll():
 
 
 def dataUserConfigTotalCount(userType: 'str|None' = None, botHash: 'str|None' = None):
-    total_count = 0
-    for userHash in dictUserConfigData:
+    with gUserConfigLock:
+        # 旧口径：未指定类型时只数外层 hash，忽略 botHash；指定类型时数匹配的账号条目。
         if userType is None:
-            total_count += 1
-        else:
-            for botHash_this in dictUserConfigData[userHash]:
-                if (
-                    botHash is None
-                    or botHash == botHash_this
-                ):
-                    if (
-                        type(dictUserConfigData[userHash][botHash_this]) is dict
-                        and 'userType' in dictUserConfigData[userHash][botHash_this]
-                        and userType == dictUserConfigData[userHash][botHash_this]['userType']
-                    ):
-                        total_count += 1
-    return total_count
+            return len(dictUserConfigData)
+        if isinstance(dictUserConfigData, userTypeIndex.UserStore):
+            return dictUserConfigData.count(userType, botHash)
+        return userTypeIndex.countRecords(dictUserConfigData.values(), userType, botHash)
 
 
 def getUserHash(userId, userType, platform, subId=None):
@@ -391,39 +261,514 @@ def getUserHash(userId, userType, platform, subId=None):
 
 
 def releaseDir(dir_path):
-    if not os.path.exists(dir_path):
-        os.makedirs(dir_path)
+    os.makedirs(dir_path, exist_ok=True)
 
 
-def initDelUTF8WithBom(bot_info_dict):
-    for bot_info_dict_this in bot_info_dict:
-        botHash = bot_info_dict_this
-        setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console/customReply.json')
-        setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console/helpdocDefault.json')
-        setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console/switch.json')
-    setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/unity/console/customReply.json')
-    setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/unity/console/helpdocDefault.json')
-    setDelUTF8WithBom(OlivaDiceCore.data.dataDirRoot + '/unity/console/switch.json')
-    pass
+def _path(bot, key):
+    return f'{OlivaDiceCore.data.dataDirRoot}/{bot}/user/{key}'
 
 
-def setDelUTF8WithBom(filePath):
-    flag_is_bom = False
-    free_len = 0
-    bom_len = 0
-    free_data = 0
-    bom_data = 0
+def _validateName(name):
+    if not isinstance(name, str) or not name.strip(' .') or any(char in name for char in '/\\:\0'):
+        raise ValueError('用户记录路径无效')
+
+
+def _validateRecord(record):
+    for bot, entry in record.items():
+        _validateName(bot)
+        if not isinstance(entry, dict) or ('configNote' in entry and not isinstance(entry['configNote'], dict)):
+            raise ValueError('账号配置必须为对象')
+
+
+def _fingerprint(record):
+    # 插件可直接修改内层字典，不能只靠 setter 判断磁盘与内存是否同时变更。
+    return zlib.crc32(json.dumps(record, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+
+class _UserFiles:
+    def __init__(self):
+        self.sources = {}  # 用户 -> 按根目录 listdir 顺序排列的 {账号: 文件状态}
+        self.order = {}
+        self.index = None
+        self.bad = {}
+        self.verified = {}
+        self.clean = {}
+
+    def ordered(self, files):
+        if len(files) < 2:
+            return files
+        if not self.order.keys() >= files.keys():
+            self.order = dict.fromkeys(os.listdir(OlivaDiceCore.data.dataDirRoot))
+        return {bot: files[bot] for bot in self.order if bot in files}
+
+    def read(self, key, bot, stamp):
+        if self.bad.get((key, bot)) == stamp:
+            raise ValueError(f'用户记录格式错误：{bot}/{key}')
+        try:
+            value = storage.readRecord(_path(bot, key), '用户记录', f'{bot}/{key}')
+        except ValueError:
+            self.bad[key, bot] = stamp
+            raise
+        self.bad.pop((key, bot), None)
+        return value
+
+    def load(self, key):
+        # 列目录后副本可能已消失。只在缺失时向前回退，坏文件不能悄悄切换到旧副本。
+        value = None
+        for bot in reversed(self.sources.get(key, {})):
+            stamp = self.sources[key][bot]
+            try:
+                value = self.read(key, bot, stamp)
+            except ValueError:
+                break
+            if value is not None:
+                self.verified[key, bot] = stamp
+                break
+        if value is None:
+            value = {}
+        self.clean[key] = _fingerprint(value)
+        return value
+
+    def scan(self, lazy):
+        root = OlivaDiceCore.data.dataDirRoot
+        releaseDir(root)
+        cache = OlivaDiceCore.dataLoadCache
+        snapshot = None if lazy else cache.DataLoadSnapshot('userConfig', '用户记录')
+        records = {}
+        self.order = dict.fromkeys(os.listdir(root))
+        for bot in self.order:
+            if not os.path.isdir(f'{root}/{bot}'):
+                continue
+            folder = f'{root}/{bot}/user'
+            releaseDir(folder)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    key = entry.name
+                    if cache.isTempFileName(key):
+                        continue
+                    stamp = cache.getEntryKey(entry)
+                    if not stamp:
+                        continue
+                    if key not in self.sources:
+                        self.sources[key] = {}
+                    self.sources[key][bot] = stamp
+                    dataWatch.track(entry.path, stamp)
+                    if snapshot is not None:
+                        path = f'{folder}/{key}'
+                        value = snapshot.load(path, stamp, f'{bot}/{key}')
+                        if not value and storage.fileStamp(path) is None:
+                            del self.sources[key][bot]
+                            if not self.sources[key]:
+                                del self.sources[key]
+                            dataWatch.track(path, None)
+                            continue
+                        if snapshot.lastInvalid or not isinstance(value, dict):
+                            if not snapshot.lastInvalid:
+                                storage.warn(f'用户记录格式错误：{bot}/{key}')
+                            self.bad[key, bot] = stamp
+                            value = {}
+                        records[key] = value
+        if snapshot is not None:
+            snapshot.finish()
+            self.clean = {key: _fingerprint(value) for key, value in records.items()}
+            return records
+
+        index = self.index = userTypeIndex.UserTypeIndex(OlivaDiceCore.data.cacheDirRoot)
+        for key in index.rows.keys() - self.sources.keys():
+            index.forget(key)
+        vanished = []
+        for key, files in self.sources.items():
+            while files:
+                bot = next(reversed(files))
+                stamp = files[bot]
+                if index.matches(key, bot, stamp):
+                    break
+                try:
+                    value = self.read(key, bot, stamp)
+                except ValueError:
+                    index.forget(key)
+                    break
+                if value is not None:
+                    index.update(key, bot, stamp, value)
+                    break
+                # 只在既已列出、又已消失的情况下回退前一副本。
+                del files[bot]
+                dataWatch.track(_path(bot, key), None)
+            else:
+                vanished.append(key)
+                index.forget(key)
+        for key in vanished:
+            del self.sources[key]
+        index.flush(force=True)
+        return userTypeIndex.UserStore(self.sources, self.load, gUserConfigLock, index)
+
+
+_files = _UserFiles()
+
+
+def readUserConfig():
+    global _files, dictUserConfigData
+    lazy = OlivaDiceCore.console.getConsoleSwitchByHash('initLazyLoad', 'unity') == 1
+    with storage.ioLock, gUserConfigLock, OlivaDiceCore.dataLoadCache.pauseGC():
+        files = _UserFiles()
+        records = files.scan(lazy)
+        _files, dictUserConfigData = files, records
+        listUserConfigDataUpdate.clear()
+
+
+def userFileStates():
+    """目录通知溢出时按账号转置现有索引，避免对每个用户单独 stat。调用方持 ioLock。"""
+    states = {}
+    for key, files in _files.sources.items():
+        for bot, stamp in files.items():
+            states.setdefault(bot, {})[key] = stamp
+    return states
+
+
+def flushUserIndex():
+    with storage.ioLock:
+        if _files.index is not None:
+            _files.index.flush(force=True)
+
+
+def pollUserChanges():
+    with storage.ioLock:
+        if _files.index is not None:
+            _files.index.flush()
+
+
+def writeUserConfigDataAtomic(userConfigDataPath, data):
+    storage.atomicWrite(userConfigDataPath, data)
+
+
+def _preflight(key, bot, previous):
+    path = _path(bot, key)
+    stamp = storage.fileStamp(path)
+    if stamp is not None and _files.verified.get((key, bot)) != stamp:
+        # 非生效副本在启动时没有解码。覆盖前也要确认它没有损坏。
+        value = _files.read(key, bot, stamp)
+        if value is None or storage.fileStamp(path) != stamp:
+            raise OSError(f'用户记录读取期间被修改：{bot}/{key}')
+        _validateRecord(value)
+        _files.verified[key, bot] = stamp
+    if previous != stamp:
+        storage.preserveConflict(path)
+    return stamp
+
+
+def _writeCopies(key, record):
+    _validateName(key)
+    _validateRecord(record)
+    if not record:
+        return
+    files = _files.sources.get(key, {})
+    # 除实际成员外，已存在但不含自身成员的冗余副本也可能在下次启动时胜出。
+    destinations = dict.fromkeys(record)
+    destinations.update(files)
+    for bot in destinations:
+        destinations[bot] = _preflight(key, bot, files.get(bot))
+    for bot, expected in destinations.items():
+        if bot not in record and expected is None:
+            continue
+        path = _path(bot, key)
+        if storage.fileStamp(path) != expected:
+            raise OSError(f'用户记录提交期间被修改：{bot}/{key}')
+        writeUserConfigDataAtomic(path, record)
+        stamp = storage.fileStamp(path)
+        if stamp is None:
+            raise FileNotFoundError(path)
+        dataWatch.track(path, stamp)
+        with gUserConfigLock:
+            _files.verified[key, bot] = stamp
+            files[bot] = stamp
+            files = _files.sources[key] = _files.ordered(files)
+            if _files.index is not None and bot == next(reversed(files)):
+                _files.index.update(key, bot, stamp, record)
+
+
+def _save(key, data):
+    with gUserConfigLock:
+        if key not in data:
+            if key not in dictUserConfigData and key in listUserConfigDataUpdate:
+                listUserConfigDataUpdate.remove(key)
+            return
+        # 先取 ioLock 再取快照。磁盘等待期间允许 setter 继续更新同一个对象。
+        snapshot = copy.deepcopy(data[key])
+    _writeCopies(key, snapshot)
+    with gUserConfigLock:
+        _files.clean[key] = _fingerprint(snapshot)
+        if key in dictUserConfigData:
+            if dictUserConfigData[key] != snapshot:
+                _markDirty(key)
+            elif key in listUserConfigDataUpdate:
+                listUserConfigDataUpdate.remove(key)
+
+
+def _writePending(data, updateList, raiseErrors):
+    with gUserConfigLock:
+        pending = dict.fromkeys(updateList)
+    error = None
+    for key in pending:
+        try:
+            _save(key, data)
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            with gUserConfigLock:
+                if key in dictUserConfigData:
+                    _markDirty(key)
+            storage.warn(f'用户记录保存失败，保留待写项：{key} ({type(exc).__name__})')
+            if error is None:
+                error = exc
+    # 计数触发的刷盘发生在消息分发前，不能让某个坏文件阻断其他用户的命令。
+    if raiseErrors and error is not None:
+        raise error
+
+
+def writeUserConfig(data, updateList):
+    with storage.ioLock:
+        _writePending(data, updateList, raiseErrors=True)
+
+
+def writeUserConfigByUserHash(userHash):
+    with storage.ioLock:
+        _writePending(dictUserConfigData, (userHash,), raiseErrors=True)
+
+
+def _loaded(key):
+    if isinstance(dictUserConfigData, userTypeIndex.UserStore):
+        return dictUserConfigData.isLoaded(key)
+    return key in dictUserConfigData
+
+
+def _publish(key, files, record):
+    index = _files.index
+    if not files:
+        if key in dictUserConfigData:
+            del dictUserConfigData[key]
+        if index is not None:
+            index.forget(key)
+        _files.sources.pop(key, None)
+        _files.clean.pop(key, None)
+        return
+    _files.sources[key] = files
+    bot = next(reversed(files))
+    if index is not None and not _loaded(key):
+        dictUserConfigData.refreshCold(key, bot, files[bot], record)
+    else:
+        if index is not None:
+            index.update(key, bot, files[bot], record)
+        dictUserConfigData[key] = record
+        _files.clean[key] = _fingerprint(record)
+
+
+def refreshUserFile(botHash, userHash):
+    refreshUserFiles((botHash,), userHash)
+
+
+def refreshUserFiles(accounts, userHash):
+    """一次确认同一用户的已知副本和本批新发现的副本，只发布最终生效的账号。"""
+    with storage.ioLock, gUserConfigLock:
+        key = userHash
+        old = _files.sources.get(key, {})
+        files = old.copy()
+        for bot in accounts:
+            files.setdefault(bot, None)
+        changed = {}
+        for bot in tuple(files):
+            stamp = storage.fileStamp(_path(bot, key))
+            if stamp is None:
+                del files[bot]
+            else:
+                files[bot] = stamp
+            if stamp != old.get(bot):
+                changed[bot] = stamp
+        if not changed:
+            return
+        files = _files.ordered(files)
+        winner = next(reversed(files), None)
+        previous = next(reversed(old), None)
+        # 无效的编辑不发布。待修复后重新校验；坏文件也不能被定时写盘覆盖。
+        values = {}
+        if winner is not None and winner != previous:
+            changed.setdefault(winner, files[winner])
+        for bot, stamp in changed.items():
+            if stamp is None:
+                continue
+            try:
+                value = _files.read(key, bot, stamp)
+                if value is None or storage.fileStamp(_path(bot, key)) != stamp:
+                    raise OSError(f'用户记录读取期间被修改：{bot}/{key}')
+                _validateRecord(value)
+            except ValueError as exc:
+                if _files.bad.get((key, bot)) != stamp:
+                    _files.bad[key, bot] = stamp
+                    storage.warn(f'用户记录更新失败：{bot}/{key} ({exc})')
+                return
+            values[bot] = value
+        dirty = key in listUserConfigDataUpdate or (
+            _loaded(key) and _files.clean.get(key) != _fingerprint(dictUserConfigData[key])
+        )
+        if dirty:
+            for bot, stamp in changed.items():
+                if stamp != old.get(bot):
+                    storage.preserveConflict(_path(bot, key))
+            _markDirty(key)
+        for bot, stamp in changed.items():
+            if stamp is None:
+                _files.bad.pop((key, bot), None)
+                _files.verified.pop((key, bot), None)
+            else:
+                _files.verified[key, bot] = stamp
+            dataWatch.track(_path(bot, key), stamp)
+        if dirty or (winner == previous and winner not in changed):
+            _files.sources[key] = files
+        else:
+            _publish(key, files, values.get(winner))
+
+
+def _accountKeys(target, incoming=()):
+    _validateName(target)
+    keys = dict.fromkeys(incoming)
+    for key, files in _files.sources.items():
+        if target in files:
+            keys[key] = None
+    store = dictUserConfigData
+    lazy = isinstance(store, userTypeIndex.UserStore)
+    for key in store:
+        members = store.members(key) if lazy else store[key]
+        if target in members:
+            keys[key] = None
+    folder = f'{OlivaDiceCore.data.dataDirRoot}/{target}/user'
+    if os.path.isdir(folder):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.name.endswith('.tmp') and entry.is_file():
+                    keys[entry.name] = None
+    return keys
+
+
+def _accountRecord(target, key):
+    _validateName(key)
+    refreshUserFile(target, key)
+    files = _files.sources.get(key, {})
+    # 刷新遇到坏文件会保留旧缓存。备份或替换目录时不能把坏文件当作已删除。
+    if storage.fileStamp(_path(target, key)) != files.get(target):
+        raise ValueError(f'目标账号用户记录未能刷新：{target}/{key}')
+    winner = next(reversed(files), None)
+    for bot in (target, winner):
+        if bot in files and (key, bot) in _files.bad:
+            raise ValueError(f'用户记录损坏：{bot}/{key}')
+    # 启动时只解码最后一个副本，目标目录中的非生效副本也须在被替换前检查。
+    if target in files and target != winner:
+        _preflight(key, target, files[target])
+    if _loaded(key):
+        record = dictUserConfigData[key]
+    elif files:
+        record = _files.read(key, winner, files[winner])
+        if record is None:
+            raise FileNotFoundError(_path(winner, key))
+    else:
+        record = {}
+    _validateRecord(record)
+    return record
+
+
+def iterAccountRecords(botHash):
+    """按实际账号成员导出跨账号记录，冷记录不驻留。调用方在迭代期间持有 I/O 锁及用户锁。"""
+    for key in _accountKeys(botHash):
+        record = _accountRecord(botHash, key)
+        if botHash in record:
+            yield key, record
+
+
+def prepareAccountImport(targetBotHash, incoming):
+    """在 Master 换目录之前捕获目标涉及的用户，未命中目标的冷数据不加载。调用方持两把锁。"""
+    target = targetBotHash
+    keys = _accountKeys(target, incoming)
+    for key in keys:
+        record = _accountRecord(target, key)
+        if _loaded(key):
+            record = record.copy()
+        record.pop(target, None)
+        if key in incoming:
+            record[target] = incoming[key]
+        _validateRecord(record)
+        # 只同步本地原有副本和合并后的真实成员，不从 ZIP 导入外部账号的数据。
+        copies = dict.fromkeys(record)
+        for bot, stamp in _files.sources.get(key, {}).items():
+            if bot != target:
+                copies[bot] = stamp
+        keys[key] = (record, copies)
+    return target, keys
+
+
+def _restoreCopies(journal):
+    failures = []
+    for bot, key, previous in reversed(journal):
+        path = _path(bot, key)
+        try:
+            if previous is None:
+                os.unlink(path)
+                stamp = None
+            else:
+                storage.atomicBytes(path, previous)
+                stamp = storage.fileStamp(path)
+                _files.sources[key][bot] = stamp
+            dataWatch.track(path, stamp)
+        except OSError as exc:
+            failures.append(f'{bot}/{key} ({exc.errno})')
+            if previous is not None:
+                backup = f'{OlivaDiceCore.data.backupDirRoot}/conflicts/{time.time_ns()}/{bot}/user/{key}'
+                try:
+                    storage.atomicBytes(backup, previous)
+                    storage.warn(f'账号回滚失败，原副本已保留至 {backup}')
+                except OSError as backupError:
+                    storage.warn(f'账号回滚副本无法写入：{backup} ({backupError.errno})')
+    if failures:
+        raise OSError('非目标账号回滚失败：' + ', '.join(failures))
+
+
+def commitAccountImport(changes):
+    """先提交文件，全部成功后再发布统计和内存。目标目录的整体恢复由 Master 负责。"""
+    target, users = changes
+    journal = []
     try:
-        with open(filePath, 'r', encoding='utf-8') as filePath_f:
-            free_data = str(filePath_f.read())
-            free_len = len(free_data)
-        with open(filePath, 'r', encoding='utf-8-sig') as filePath_f:
-            bom_data = str(filePath_f.read())
-            bom_len = len(bom_data)
-        if free_len > bom_len:
-            flag_is_bom = True
-        if flag_is_bom:
-            with open(filePath, 'w', encoding='utf-8') as filePath_f:
-                filePath_f.write(bom_data)
-    except Exception:
-        pass
+        for key, (record, copies) in users.items():
+            for bot, expected in copies.items():
+                path = _path(bot, key)
+                if storage.fileStamp(path) != expected:
+                    raise OSError(f'导入期间用户记录已变化：{bot}/{key}')
+                if bot != target:
+                    previous = None
+                    if expected is not None:
+                        previous = OlivaDiceCore.dataLoadCache.readFileBytes(path)
+                        if previous is None or storage.fileStamp(path) != expected:
+                            raise OSError(f'导入期间用户记录已变化：{bot}/{key}')
+                        value = json.loads(previous)
+                        if not isinstance(value, dict):
+                            raise ValueError(f'用户记录格式错误：{bot}/{key}')
+                        _validateRecord(value)
+                        if value == record:
+                            continue
+                if record:
+                    writeUserConfigDataAtomic(path, record)
+                else:
+                    os.unlink(path)
+                if bot != target:
+                    journal.append((bot, key, previous))
+                stamp = storage.fileStamp(path)
+                if record and stamp is None:
+                    raise FileNotFoundError(path)
+                copies[bot] = stamp
+        _files.order = dict.fromkeys(os.listdir(OlivaDiceCore.data.dataDirRoot))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        _restoreCopies(journal)
+        raise
+    for key, (record, copies) in users.items():
+        if target not in copies:
+            dataWatch.track(_path(target, key), None)
+        for bot, stamp in copies.items():
+            dataWatch.track(_path(bot, key), stamp)
+            _files.verified.pop((key, bot), None)
+        _publish(key, _files.ordered(copies) if record else {}, record)
+    listUserConfigDataUpdate[:] = [key for key in listUserConfigDataUpdate if key not in users]
+    flushUserIndex()

@@ -56,11 +56,13 @@ def get_data_from_random_org(count: int = 1000, nMin: int = -1000000000, nMax: i
     return res
 
 
-def initOnedice():
+def initOnedice(bot_info_dict=None):
     global random_default_mode
-    for bot_this in OlivaDiceCore.data.global_Proc.Proc_data['bot_info_dict']:
-        if OlivaDiceCore.console.getConsoleSwitchByHash('randomMode', bot_this) == 1:
-            random_default_mode = 'default'
+    if bot_info_dict is None:
+        bot_info_dict = OlivaDiceCore.data.global_Proc.Proc_data['bot_info_dict']
+    # 骰子引擎全局共享；最后一个要求本地随机的账号关闭开关时才恢复真实随机。
+    local = any(OlivaDiceCore.console.getConsoleSwitchByHash('randomMode', bot) == 1 for bot in bot_info_dict)
+    random_default_mode = 'default' if local else 'real'
 
 
 class RD(OlivaDiceCore.onedice.RD):

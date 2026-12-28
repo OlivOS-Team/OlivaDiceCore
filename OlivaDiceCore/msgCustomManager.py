@@ -19,8 +19,13 @@ import OlivaDiceCore
 
 import os
 import sys
-import json
 import random
+
+from . import lazyDataStore, resourceCache
+
+_REPLY = 'customReply.json'
+_defaults = {}
+_runtime = {}
 
 
 def getDictStrCustomDefault():
@@ -45,99 +50,141 @@ def getDictStrCustomDefault():
     return result
 
 
-def pruneMsgCustomByBotHash(botHash, defaults=None):
-    # 与默认完全一致的自定义条目直接删掉，并按默认重新加载
+def captureDefaults(bots):
+    # 插件 init 只补缺；优先记住实际注入的值。被文件覆盖遮住的键从插件自身恢复。
+    global _defaults
+    _defaults = getDictStrCustomDefault()
+    _defaults.update(OlivaDiceCore.msgCustom.dictStrCustom)
+    custom = OlivaDiceCore.msgCustom
+    for bot in bots:
+        updates = custom.dictStrCustomUpdateDict.get(bot, {})
+        effective = custom.dictStrCustomDict.get(bot, {})
+        _runtime[bot] = {
+            key: value for key, value in effective.items()
+            if value != updates.get(key, _defaults.get(key))
+        }
+
+
+def _base(bot, defaults=None):
     if defaults is None:
-        defaults = getDictStrCustomDefault()
-    if botHash not in OlivaDiceCore.msgCustom.dictStrCustomUpdateDict:
-        return False
-    updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash]
-    if type(updates) is not dict:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = {}
+        defaults = _defaults or getDictStrCustomDefault()
+    if bot in _runtime and _runtime[bot]:
+        return {**defaults, **_runtime[bot]}
+    return defaults
+
+
+def _publish(bot, updates, defaults):
+    custom = OlivaDiceCore.msgCustom
+    effective = defaults.copy()
+    effective.update(updates)
+    custom.dictStrCustomUpdateDict[bot] = updates
+    custom.dictStrCustomDict[bot] = effective
+
+
+def _pruned(updates, defaults):
+    return {key: value for key, value in updates.items() if value != defaults.get(key)}
+
+
+def pruneMsgCustomByBotHash(botHash, defaults=None):
+    with resourceCache.ioLock:
+        updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.get(botHash, {})
+        defaults = _base(botHash, defaults)
+        pruned = _pruned(updates, defaults) if isinstance(updates, dict) else {}
+        if pruned == updates:
+            return False
+        _publish(botHash, pruned, defaults)
         return True
-    changed = False
-    for key in list(updates.keys()):
-        value = updates[key]
-        if isinstance(value, str) and key in defaults and value == defaults[key]:
-            del updates[key]
-            if botHash in OlivaDiceCore.msgCustom.dictStrCustomDict:
-                OlivaDiceCore.msgCustom.dictStrCustomDict[botHash][key] = defaults[key]
-            changed = True
-    return changed
 
 
 def pruneAndSaveMsgCustom():
-    # 其它模块 init 之后再清一次，才能对上 Joy/Master 等默认回复
-    defaults = getDictStrCustomDefault()
-    for botHash in list(OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.keys()):
-        if pruneMsgCustomByBotHash(botHash, defaults=defaults):
-            saveMsgCustomByBotHash(botHash, defaults=defaults)
+    with resourceCache.ioLock:
+        # 其他插件已完成注入，还要保留不在模块默认表中的运行时词条。
+        bots = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict
+        captureDefaults(bots)
+        saveMsgCustom(bots)
+
+
+def _commit(bot, updates, defaults):
+    data = _pruned(resourceCache.checkStrings(updates), defaults)
+    resourceCache.saveConfig(bot, _REPLY, data)
+    _publish(bot, data.copy(), defaults)
+
+
+def getMsgCustomDefaults(botHash):
+    """管理页的恢复基线：包含插件及账号运行时默认值，不含自定义回复。"""
+    with resourceCache.ioLock:
+        return {**(_defaults or getDictStrCustomDefault()), **_runtime.get(botHash, {})}
+
+
+def commitMsgCustomByBotHash(botHash, updates):
+    """提交指定账号完整的覆盖层，返回生效后的回复快照。"""
+    with resourceCache.ioLock:
+        _commit(botHash, updates, _base(botHash))
+        return OlivaDiceCore.msgCustom.dictStrCustomDict[botHash].copy()
+
+
+def reloadMsgCustomByBotHash(botHash):
+    """只读重载。读取失败或文件丢失时保留当前回复并通知调用方。"""
+    with resourceCache.ioLock:
+        updates = resourceCache.readConfig(botHash, _REPLY, force=True, strict=True)
+        if updates is None:
+            raise ValueError('自定义回复文件不存在')
+        defaults = _base(botHash)
+        _publish(botHash, _pruned(updates, defaults), defaults)
+        return OlivaDiceCore.msgCustom.dictStrCustomDict[botHash].copy()
 
 
 def setMsgCustomByBotHash(botHash, key, value):
-    # 写成默认值时不落盘，删掉该条目后重新加载默认回复
-    if botHash not in OlivaDiceCore.msgCustom.dictStrCustomDict:
-        OlivaDiceCore.msgCustom.dictStrCustomDict[botHash] = OlivaDiceCore.msgCustom.dictStrCustom.copy()
-    if botHash not in OlivaDiceCore.msgCustom.dictStrCustomUpdateDict:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = {}
-    if type(OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash]) is not dict:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = {}
-    defaults = getDictStrCustomDefault()
-    if isinstance(value, str) and key in defaults and value == defaults[key]:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash].pop(key, None)
-        OlivaDiceCore.msgCustom.dictStrCustomDict[botHash][key] = defaults[key]
-    else:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash][key] = value
-        OlivaDiceCore.msgCustom.dictStrCustomDict[botHash][key] = value
-    saveMsgCustomByBotHash(botHash, defaults=defaults)
+    with resourceCache.ioLock:
+        updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.get(botHash, {}).copy()
+        updates[key] = value
+        _commit(botHash, updates, _base(botHash))
 
 
 def initMsgCustom(bot_info_dict):
-    for bot_info_dict_this in bot_info_dict:
-        OlivaDiceCore.msgCustom.dictStrCustomDict[bot_info_dict_this] = {}
-        OlivaDiceCore.msgCustom.dictStrCustomDict[bot_info_dict_this] = OlivaDiceCore.msgCustom.dictStrCustom.copy()
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    botHash_list = os.listdir(OlivaDiceCore.data.dataDirRoot)
-    defaults = getDictStrCustomDefault()
-    for botHash_list_this in botHash_list:
-        botHash = botHash_list_this
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console')
-        customReplyDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console'
-        customReplyFile = 'customReply.json'
-        customReplyPath = customReplyDir + '/' + customReplyFile
-        try:
-            with open(customReplyPath, 'r', encoding='utf-8') as customReplyPath_f:
-                OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = json.loads(customReplyPath_f.read())
-                OlivaDiceCore.msgCustom.dictStrCustomDict[botHash].update(
-                    OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash]
-                )
-                pruneMsgCustomByBotHash(botHash, defaults=defaults)
-        except Exception:
-            continue
+    global _defaults
+    with resourceCache.ioLock:
+        _runtime.clear()
+        _defaults = OlivaDiceCore.msgCustom.dictStrCustom
+        for bot in bot_info_dict:
+            resourceCache.readConfig(bot, _REPLY, force=True)
+            saved = resourceCache.savedConfig(bot, _REPLY) or {}
+            _publish(bot, _pruned(saved, _defaults), _defaults)
+
+
+def refreshReplies(bots, force=False, replace=False):
+    for bot in bots:
+        updates = resourceCache.readConfig(bot, _REPLY, force=force, strict=replace)
+        if replace or updates is not None:
+            defaults = _base(bot)
+            _publish(bot, _pruned(updates or {}, defaults), defaults)
 
 
 def saveMsgCustom(bot_info_dict):
-    defaults = getDictStrCustomDefault()
-    for botHash in bot_info_dict:
-        saveMsgCustomByBotHash(botHash, defaults=defaults)
+    # 启停时仅持久化有变更的覆盖层；单个坏文件不得阻断其他账号或用户记录的刷盘。
+    with resourceCache.ioLock:
+        for bot in bot_info_dict:
+            updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.get(bot, {})
+            defaults = _base(bot)
+            data = _pruned(updates, defaults)
+            if updates == data and data == resourceCache.savedConfig(bot, _REPLY):
+                continue
+            try:
+                _commit(bot, data, defaults)
+            except (OSError, ValueError) as error:
+                lazyDataStore.warn('账号[%s]自定义回复未保存: %s' % (bot, error))
 
 
 def saveMsgCustomByBotHash(botHash, defaults=None):
-    pruneMsgCustomByBotHash(botHash, defaults=defaults)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console')
-    customReplyDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console'
-    customReplyFile = 'customReply.json'
-    customReplyPath = customReplyDir + '/' + customReplyFile
-    if botHash not in OlivaDiceCore.msgCustom.dictStrCustomUpdateDict:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = {}
-    if type(OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash]) is not dict:
-        OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash] = {}
-    with open(customReplyPath, 'w', encoding='utf-8') as customReplyPath_f:
-        customReplyPath_f.write(
-            json.dumps(OlivaDiceCore.msgCustom.dictStrCustomUpdateDict[botHash], ensure_ascii=False, indent=4)
-        )
+    with resourceCache.ioLock:
+        updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.get(botHash, {})
+        defaults = _base(botHash, defaults)
+        try:
+            _commit(botHash, updates, defaults)
+        except (OSError, ValueError):
+            saved = resourceCache.savedConfig(botHash, _REPLY) or {}
+            _publish(botHash, _pruned(saved, defaults), defaults)
+            raise
 
 
 def releaseDir(dir_path):

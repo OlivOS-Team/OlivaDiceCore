@@ -18,106 +18,166 @@ import OlivOS
 import OlivaDiceCore
 
 import os
-import json
+import sys
+
+from . import resourceCache
+
+_HELP = 'helpdocDefault.json'
+_plugins = {}
+_runtime = {}
+_routes = {}
+_linked = {}
+
+
+def _readExtension(path):
+    return resourceCache.checkStrings(resourceCache.readJson(path).get('helpdoc'))
+
+
+def _defaults(bot):
+    result = OlivaDiceCore.helpDocData.dictHelpDocTemp.copy()
+    result.update(_plugins)
+    result.update(_runtime.get(bot, {}))
+    for scope in ('unity',) if bot == 'unity' else ('unity', bot):
+        for _, docs in resourceCache.contents(scope, 'helpdoc'):
+            result.update(docs)
+    return result
+
+
+def getHelpDocDefaults(botHash):
+    """按指定账号合并插件、全局和账号扩展，排除自定义覆盖与派生牌堆帮助。"""
+    with resourceCache.ioLock:
+        return _defaults(botHash)
+
+
+def _compose(bot):
+    result = _defaults(bot)
+    result.update(OlivaDiceCore.helpDocData.dictHelpDocDefault.get(bot, {}))
+    return result
+
+
+def captureDefaults(bots):
+    # 插件通常直接向有效字典补缺。保留实际注入的键；被扩展或自定义遮住的键从插件模板恢复。
+    data = OlivaDiceCore.helpDocData
+    for bot in bots:
+        own = _compose(bot)
+        target = OlivaDiceCore.userConfig.getRedirectedBotHash(bot)
+        own.update(OlivaDiceCore.drawCard.deckHelp(bot, target))
+        _runtime[bot] = {k: v for k, v in data.dictHelpDoc.get(bot, {}).items() if own.get(k) != v}
+    for module in list(sys.modules.values()):
+        custom = vars(module).get('msgCustom') if isinstance(module, type(sys)) else None
+        docs = getattr(custom, 'dictHelpDocTemp', None)
+        if isinstance(docs, dict):
+            for key, value in docs.items():
+                if key not in data.dictHelpDocTemp and isinstance(value, str):
+                    _plugins.setdefault(key, value)
+    rebuildHelp(('unity', *resourceCache.targets(bots)))
+
+
+def _route(bot):
+    return (
+        OlivaDiceCore.userConfig.getRedirectedBotHash(bot),
+        OlivaDiceCore.console.getConsoleSwitchByHash('drawListMode', bot),
+    )
+
+
+def rebuildHelp(accounts):
+    # 对外保留账号自身的帮助字典供管理页编辑；从账号查阅时套用主账号内容与自己的列表模式。
+    data = OlivaDiceCore.helpDocData
+    for bot in accounts:
+        target, _ = _routes[bot] = _route(bot)
+        patch = OlivaDiceCore.drawCard.deckHelp(bot, target)
+        own = _compose(bot)
+        own.update(patch)
+        data.dictHelpDoc[bot] = own
+        if target != bot:
+            linked = _compose(target)
+            linked.update(patch)
+            _linked[bot] = (target, linked)
+        else:
+            _linked.pop(bot, None)
+
+
+def _effective(bot):
+    target = OlivaDiceCore.userConfig.getRedirectedBotHash(bot)
+    linked = _linked.get(bot)
+    if linked is not None and linked[0] == target:
+        return linked[1]
+    return OlivaDiceCore.helpDocData.dictHelpDoc.get(target)
+
+
+def refreshHelp(accounts, decks, force=False, init=False, replace=False):
+    data = OlivaDiceCore.helpDocData
+    if not replace:
+        accounts = ('unity', *accounts)
+    changed = set()
+    for bot in accounts:
+        local_change = resourceCache.scan(bot, 'helpdoc', _readExtension, force, create=init, strict=replace)
+        updates = resourceCache.readConfig(bot, _HELP, force=force, strict=replace)
+        if init or replace or updates is not None or bot not in data.dictHelpDocDefault:
+            data.dictHelpDocDefault[bot] = (resourceCache.savedConfig(bot, _HELP) or {}).copy()
+            changed.add(bot)
+        if local_change:
+            if bot == 'unity':
+                changed.update(accounts)
+            else:
+                changed.add(bot)
+    affected = set(changed)
+    for bot in accounts:
+        route = _route(bot)
+        if _routes.get(bot) != route or route[0] in decks or route[0] in changed:
+            affected.add(bot)
+    rebuildHelp(affected)
 
 
 def initHelpDoc(bot_info_dict):
-    for bot_info_dict_this in bot_info_dict:
-        OlivaDiceCore.helpDocData.dictHelpDoc[bot_info_dict_this] = OlivaDiceCore.helpDocData.dictHelpDocTemp.copy()
-        OlivaDiceCore.helpDocData.dictHelpDocDefault[bot_info_dict_this] = {}
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/unity')
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/unity/extend')
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/unity/extend/helpdoc')
-    customHelpDocDir = OlivaDiceCore.data.dataDirRoot + '/unity/extend/helpdoc'
-    fileHelpDocList = os.listdir(customHelpDocDir)
-    for fileHelpDocList_this in fileHelpDocList:
-        customHelpDocFile = fileHelpDocList_this
-        customHelpDocPath = customHelpDocDir + '/' + customHelpDocFile
-        try:
-            with open(customHelpDocPath, 'r', encoding='utf-8') as customHelpDocPath_f:
-                obj_HelpDoc_this = json.loads(customHelpDocPath_f.read())
-                for bot_info_dict_this in OlivaDiceCore.helpDocData.dictHelpDoc:
-                    botHash = bot_info_dict_this
-                    if 'helpdoc' in obj_HelpDoc_this:
-                        OlivaDiceCore.helpDocData.dictHelpDoc[botHash].update(obj_HelpDoc_this['helpdoc'])
-        except Exception:
-            continue
-    for bot_info_dict_this in OlivaDiceCore.helpDocData.dictHelpDoc:
-        botHash = bot_info_dict_this
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash)
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/extend')
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/extend/helpdoc')
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console')
-        customHelpDocDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/extend/helpdoc'
-        fileHelpDocList = os.listdir(customHelpDocDir)
-        for fileHelpDocList_this in fileHelpDocList:
-            customHelpDocFile = fileHelpDocList_this
-            customHelpDocPath = customHelpDocDir + '/' + customHelpDocFile
-            try:
-                with open(customHelpDocPath, 'r', encoding='utf-8') as customHelpDocPath_f:
-                    obj_HelpDoc_this = json.loads(customHelpDocPath_f.read())
-                    if 'helpdoc' in obj_HelpDoc_this:
-                        OlivaDiceCore.helpDocData.dictHelpDoc[botHash].update(obj_HelpDoc_this['helpdoc'])
-            except Exception:
-                continue
-        customHelpDocDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console'
-        customHelpDocFile = 'helpdocDefault.json'
-        customHelpDocPath = customHelpDocDir + '/' + customHelpDocFile
-        try:
-            with open(customHelpDocPath, 'r', encoding='utf-8') as customHelpDocPath_f:
-                obj_HelpDoc_this = json.loads(customHelpDocPath_f.read())
-                if type(obj_HelpDoc_this) is dict:
-                    OlivaDiceCore.helpDocData.dictHelpDocDefault[botHash].update(obj_HelpDoc_this)
-                    OlivaDiceCore.helpDocData.dictHelpDoc[botHash].update(
-                        OlivaDiceCore.helpDocData.dictHelpDocDefault[botHash]
-                    )
-        except Exception:
-            pass
+    with resourceCache.ioLock:
+        _plugins.clear()
+        _runtime.clear()
+        _routes.clear()
+        _linked.clear()
+        refreshHelp(resourceCache.targets(bot_info_dict), (), force=True, init=True)
+
+
+def _commit(bot, updates):
+    try:
+        resourceCache.saveConfig(bot, _HELP, resourceCache.checkStrings(updates))
+    finally:
+        # 旧管理面板会先直接改公开字典，写入失败也要还原最后有效状态。
+        saved = resourceCache.savedConfig(bot, _HELP) or {}
+        OlivaDiceCore.helpDocData.dictHelpDocDefault[bot] = saved.copy()
+        affected = {bot}
+        affected.update(key for key, route in _routes.items() if route[0] == bot)
+        rebuildHelp(affected)
+
+
+def commitHelpDocByBotHash(botHash, updates):
+    """管理页直接操作指定账号，不按聊天指令的主从关系重定向。"""
+    with resourceCache.ioLock:
+        candidate = resourceCache.checkStrings(updates).copy()
+        _commit(botHash, candidate)
+        return candidate.copy()
 
 
 def setHelpDocByBotHash(botHash, helpdocKey, helpdocVal):
-    # 应用重定向逻辑
-    redirected_bot_hash = OlivaDiceCore.userConfig.getRedirectedBotHash(botHash)
-
-    if redirected_bot_hash not in OlivaDiceCore.helpDocData.dictHelpDocDefault:
-        OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash] = {}
-    if redirected_bot_hash not in OlivaDiceCore.helpDocData.dictHelpDoc:
-        OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash] = {}
-    OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash][helpdocKey] = helpdocVal
-    OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash].update(
-        OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash]
-    )
-    saveHelpDocByBotHash(redirected_bot_hash)
+    with resourceCache.ioLock:
+        bot = OlivaDiceCore.userConfig.getRedirectedBotHash(botHash)
+        updates = OlivaDiceCore.helpDocData.dictHelpDocDefault.get(bot, {}).copy()
+        updates[helpdocKey] = helpdocVal
+        _commit(bot, updates)
 
 
 def delHelpDocByBotHash(botHash, helpdocKey):
-    # 应用重定向逻辑
-    redirected_bot_hash = OlivaDiceCore.userConfig.getRedirectedBotHash(botHash)
-
-    if redirected_bot_hash not in OlivaDiceCore.helpDocData.dictHelpDocDefault:
-        OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash] = {}
-    if redirected_bot_hash not in OlivaDiceCore.helpDocData.dictHelpDoc:
-        OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash] = {}
-    if helpdocKey in OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash]:
-        OlivaDiceCore.helpDocData.dictHelpDocDefault[redirected_bot_hash].pop(helpdocKey)
-    if helpdocKey in OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash]:
-        OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash].pop(helpdocKey)
-    saveHelpDocByBotHash(redirected_bot_hash)
+    with resourceCache.ioLock:
+        bot = OlivaDiceCore.userConfig.getRedirectedBotHash(botHash)
+        updates = OlivaDiceCore.helpDocData.dictHelpDocDefault.get(bot, {}).copy()
+        updates.pop(helpdocKey, None)
+        _commit(bot, updates)
 
 
 def saveHelpDocByBotHash(botHash):
-    if botHash in OlivaDiceCore.helpDocData.dictHelpDocDefault:
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console')
-        try:
-            customHelpDocDir = OlivaDiceCore.data.dataDirRoot + '/' + botHash + '/console'
-            customHelpDocFile = 'helpdocDefault.json'
-            customHelpDocPath = customHelpDocDir + '/' + customHelpDocFile
-            with open(customHelpDocPath, 'w', encoding='utf-8') as customHelpDocPath_f:
-                customHelpDocPath_f.write(
-                    json.dumps(OlivaDiceCore.helpDocData.dictHelpDocDefault[botHash], ensure_ascii=False, indent=4)
-                )
-        except Exception:
-            pass
+    with resourceCache.ioLock:
+        if botHash in OlivaDiceCore.helpDocData.dictHelpDocDefault:
+            _commit(botHash, OlivaDiceCore.helpDocData.dictHelpDocDefault[botHash].copy())
 
 
 # plugin_event 为 None 时仅返回回复内容，否则接管回复流程
@@ -131,24 +191,19 @@ def getHelp(key_str, bot_hash, plugin_event=None):
 
     if plugin_event is not None:
         dictTValue['tUserName'] = plugin_event.data.sender['name']
-    # 应用重定向逻辑（仅用于帮助文档数据）
-    redirected_bot_hash = OlivaDiceCore.userConfig.getRedirectedBotHash(bot_hash)
-
+    docs = _effective(bot_hash)
     if bot_hash in OlivaDiceCore.msgCustom.dictStrCustomDict:
         dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict[bot_hash]
-    if redirected_bot_hash in OlivaDiceCore.helpDocData.dictHelpDoc:
+    if docs is not None:
         while True:
             # 以下划线开头的键值只能被帮助文档内部引用，无法直接精确匹配搜索
-            if (
-                not key_str_new.startswith('_')
-                and key_str_new in OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash]
-            ):
-                tmp_tHelpDocResult = OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash][key_str_new]
+            if not key_str_new.startswith('_') and key_str_new in docs:
+                tmp_tHelpDocResult = docs[key_str_new]
                 if len(tmp_tHelpDocResult) > 1:
                     if tmp_tHelpDocResult[0] == '&' and tmp_tHelpDocResult[1:] != key_str_new:
                         tmp_reply_str = getHelp(tmp_tHelpDocResult[1:], bot_hash, plugin_event)
                         return tmp_reply_str
-                dictTValue['tHelpDocResult'] = OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash][key_str_new]
+                dictTValue['tHelpDocResult'] = tmp_tHelpDocResult
                 if key_str_new == 'default':
                     bot_info_str = OlivaDiceCore.data.bot_info
                     if type(plugin_event) is OlivOS.API.Event:
@@ -163,9 +218,7 @@ def getHelp(key_str, bot_hash, plugin_event=None):
                     )
                 for count_index in range(100):
                     tmp_reply_str_old = tmp_reply_str
-                    tmp_reply_str = formatSTRReplace(
-                        tmp_reply_str, OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash]
-                    )
+                    tmp_reply_str = formatSTRReplace(tmp_reply_str, docs)
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(tmp_reply_str, dictTValue)
                     if tmp_reply_str_old == tmp_reply_str:
                         break
@@ -237,11 +290,9 @@ def getHelpRecommend(key_str: str, bot_hash: str):
     if helpRecommendGate is None:
         helpRecommendGate = 25
 
-    # 应用重定向逻辑
-    redirected_bot_hash = OlivaDiceCore.userConfig.getRedirectedBotHash(bot_hash)
-
-    if redirected_bot_hash in OlivaDiceCore.helpDocData.dictHelpDoc:
-        for dictHelpDoc_this in OlivaDiceCore.helpDocData.dictHelpDoc[redirected_bot_hash]:
+    docs = _effective(bot_hash)
+    if docs is not None:
+        for dictHelpDoc_this in docs:
             # 以下划线开头的键值只能被帮助文档内部引用，不参与模糊搜索
             if type(dictHelpDoc_this) is str and dictHelpDoc_this.startswith('_'):
                 continue

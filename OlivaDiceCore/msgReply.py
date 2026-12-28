@@ -19,7 +19,6 @@ import OlivaDiceCore
 
 import html
 import time
-import uuid
 import re
 import copy
 import math
@@ -39,9 +38,9 @@ def globalLog(level, message, segment):
         logProc(OlivaDiceCore.data.global_Proc, level, message, segment)
 
 
+@OlivaDiceCore.dataWatch.initializing()
 def unity_init(plugin_event, Proc):
     OlivaDiceCore.data.global_Proc = Proc
-    OlivaDiceCore.userConfig.initDelUTF8WithBom(Proc.Proc_data['bot_info_dict'])
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
     dictGValue = OlivaDiceCore.msgCustom.dictGValue
@@ -65,6 +64,8 @@ def unity_init(plugin_event, Proc):
     OlivaDiceCore.pcCardPorter.initPortExportDir()
     OlivaDiceCore.pcCard.dataPcCardTemplateDefaultInit()
     OlivaDiceCore.pcCard.dataPcCardTemplateInit()
+    started = time.perf_counter()
+    OlivaDiceCore.dataWatch.start()
     OlivaDiceCore.pcCard.dataPcCardLoadAll()
     total_count = OlivaDiceCore.pcCard.dataPcCardTotalCount()
     dictTValue['tInitDataCount'] = str(total_count)
@@ -77,6 +78,8 @@ def unity_init(plugin_event, Proc):
     dictTValue['tInitDataType'] = '用户记录'
     tmp_log_str = OlivaDiceCore.msgCustomManager.formatReplySTRConst(dictStrConst['strInitData'], dictTValue)
     logProc(Proc, 2, tmp_log_str, [('OlivaDice', 'default'), ('Init', 'default')])
+    elapsed = time.perf_counter() - started
+    logProc(Proc, 2, f'人物卡与用户数据加载耗时 {elapsed:.3f}s', [('OlivaDice', 'default'), ('Init', 'default')])
     OlivaDiceCore.censorAPI.initCensor(Proc.Proc_data['bot_info_dict'])
     # 显示Master认主信息
     dictTValue['tInitMasterKey'] = '.master %s' % OlivaDiceCore.data.bot_content['masterKey']
@@ -87,8 +90,10 @@ def unity_init(plugin_event, Proc):
     logProc(Proc, 2, tmp_log_str, [('OlivaDice', 'default'), ('Init', 'default')])
 
 
+@OlivaDiceCore.dataWatch.initializing()
 def unity_init_after(plugin_event, Proc):
     OlivaDiceCore.msgCustomManager.pruneAndSaveMsgCustom()
+    OlivaDiceCore.configCache.start(Proc.Proc_data['bot_info_dict'])
     for bot_info_this in Proc.Proc_data['bot_info_dict']:
         bot_info = Proc.Proc_data['bot_info_dict'][bot_info_this]
         if bot_info.platform['sdk'] in [
@@ -108,21 +113,41 @@ def unity_init_after(plugin_event, Proc):
             if res_data is not None:
                 if res_data['active']:
                     OlivaDiceCore.msgCustom.dictStrCustomDict[bot_info_this]['strBotName'] = res_data['data']['name']
+    OlivaDiceCore.resourceCache.start(Proc.Proc_data['bot_info_dict'])
+    OlivaDiceCore.dataWatch.activate()
 
 
+@OlivaDiceCore.dataWatch.saving()
 def unity_save(plugin_event, Proc):
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
     dictGValue = OlivaDiceCore.msgCustom.dictGValue
     dictTValue.update(dictGValue)
-    # save start
-    OlivaDiceCore.msgCustomManager.saveMsgCustom(Proc.Proc_data['bot_info_dict'])
+    # 先提交业务数据。保存失败时让宿主中止重载，保留监控和未刷盘记录。
     OlivaDiceCore.userConfig.releaseUnityMsgCount([], None, True)
+    OlivaDiceCore.pcCard.flushCardWrites()
+    OlivaDiceCore.msgCustomManager.saveMsgCustom(Proc.Proc_data['bot_info_dict'])
     total_count = OlivaDiceCore.userConfig.dataUserConfigTotalCount()
     dictTValue['tInitDataCount'] = str(total_count)
     dictTValue['tInitDataType'] = '用户记录'
     tmp_log_str = OlivaDiceCore.msgCustomManager.formatReplySTRConst(dictStrConst['strSaveData'], dictTValue)
     logProc(Proc, 2, tmp_log_str, [('OlivaDice', 'default'), ('Save', 'default')])
+    users = OlivaDiceCore.userConfig.dictUserConfigData
+    if isinstance(users, OlivaDiceCore.lazyDataStore.LazyStore):
+        loaded = sum(store.loadedCount() for store in OlivaDiceCore.pcCard.dictPcCardData.values()
+                     if isinstance(store, OlivaDiceCore.lazyDataStore.LazyStore))
+        logProc(Proc, 2, f'已加载用户 {users.loadedCount()}/{len(users)}，人物卡 {loaded}/'
+                f'{OlivaDiceCore.pcCard.dataPcCardTotalCount()}', [('OlivaDice', 'default'), ('Save', 'default')])
+
+
+def _commitConfig(event, commit, *args, **kwargs):
+    try:
+        commit(*args, **kwargs)
+        return True
+    except (ValueError, OSError) as error:
+        globalLog(3, f'配置保存失败：{commit.__name__} ({type(error).__name__})', [('OlivaDice', 'default')])
+        replyMsg(event, '配置保存失败，请检查文件格式、写入权限或外部修改后重试。')
+        return False
 
 
 def poke_reply(plugin_event, Proc):
@@ -686,9 +711,8 @@ def unity_reply(plugin_event, Proc):
                             flag_action = 'add'
                     if tmp_pulseUrl is not None and tmp_pulseToken is not None:
                         tmp_pulseUrlList_new = []
-                        tmp_pulseUrlList = OlivaDiceCore.console.getConsoleSwitchByHash(
-                            tmp_editKey, plugin_event.bot_info.hash
-                        )
+                        current = OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]
+                        tmp_pulseUrlList = current[tmp_editKey]
                         flag_done = False
                         if flag_action == 'add':
                             for tmp_pulseUrlList_this in tmp_pulseUrlList:
@@ -713,10 +737,11 @@ def unity_reply(plugin_event, Proc):
                             )
                             replyMsg(plugin_event, tmp_reply_str)
                             return
-                        tmp_pulseUrlList = OlivaDiceCore.console.setConsoleSwitchByHash(
-                            tmp_editKey, tmp_pulseUrlList_new, plugin_event.bot_info.hash
-                        )
-                        OlivaDiceCore.console.saveConsoleSwitch()
+                        if not _commitConfig(
+                            plugin_event, OlivaDiceCore.console.commitConsoleSwitch, plugin_event.bot_info.hash,
+                            tmp_editKey, tmp_pulseUrlList_new, expected=current,
+                        ):
+                            return
                         dictTValue['tConsoleKey'] = tmp_editKey
                         tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                             dictStrCustom['strMasterConsoleAppend'], dictTValue
@@ -801,9 +826,8 @@ def unity_reply(plugin_event, Proc):
                                 return
                     if tmp_listValue is not None and tmp_editKey is not None:
                         tmp_dataList_new = []
-                        tmp_dataList = OlivaDiceCore.console.getConsoleSwitchByHash(
-                            tmp_editKey, plugin_event.bot_info.hash
-                        )
+                        current = OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]
+                        tmp_dataList = current[tmp_editKey]
                         flag_done = False
                         if flag_action == 'add':
                             for tmp_dataList_this in tmp_dataList:
@@ -826,10 +850,11 @@ def unity_reply(plugin_event, Proc):
                             )
                             replyMsg(plugin_event, tmp_reply_str)
                             return
-                        tmp_dataList = OlivaDiceCore.console.setConsoleSwitchByHash(
-                            tmp_editKey, tmp_dataList_new, plugin_event.bot_info.hash
-                        )
-                        OlivaDiceCore.console.saveConsoleSwitch()
+                        if not _commitConfig(
+                            plugin_event, OlivaDiceCore.console.commitConsoleSwitch, plugin_event.bot_info.hash,
+                            tmp_editKey, tmp_dataList_new, expected=current,
+                        ):
+                            return
                         dictTValue['tConsoleKey'] = tmp_editKey
                         tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                             dictStrCustom['strMasterConsoleAppend'], dictTValue
@@ -963,10 +988,11 @@ def unity_reply(plugin_event, Proc):
                                     [plugin_event.bot_info.hash]
                                     [tmp_reast_list[0]]
                                 ) is int:
-                                    OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash][
-                                        tmp_reast_list[0]
-                                    ] = int(tmp_reast_str)
-                                    OlivaDiceCore.console.saveConsoleSwitch()
+                                    if not _commitConfig(
+                                        plugin_event, OlivaDiceCore.console.commitConsoleSwitch,
+                                        plugin_event.bot_info.hash, tmp_reast_list[0], int(tmp_reast_str),
+                                    ):
+                                        return
                                     dictTValue['tConsoleKey'] = tmp_reast_list[0]
                                     dictTValue['tConsoleValue'] = tmp_reast_str
                                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
@@ -1012,9 +1038,11 @@ def unity_reply(plugin_event, Proc):
                                 replyMsg(plugin_event, tmp_reply_str)
                     elif len(tmp_reast_list) >= 2:
                         tmp_new_str = ' '.join(tmp_reast_list[1:])
-                        OlivaDiceCore.msgCustomManager.setMsgCustomByBotHash(
-                            plugin_event.bot_info.hash, tmp_reast_list[0], tmp_new_str
-                        )
+                        if not _commitConfig(
+                            plugin_event, OlivaDiceCore.msgCustomManager.setMsgCustomByBotHash,
+                            plugin_event.bot_info.hash, tmp_reast_list[0], tmp_new_str,
+                        ):
+                            return
                         dictTValue['tStrName'] = tmp_reast_list[0]
                         tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                             dictStrCustom['strSetStr'], dictTValue
@@ -1031,9 +1059,11 @@ def unity_reply(plugin_event, Proc):
                 tmp_reast_list_len = len(tmp_reast_list)
                 if tmp_reast_list_len == 1 and len(tmp_reast_list[0]) > 0:
                     tmp_helpdoc_key = tmp_reast_list[0]
-                    OlivaDiceCore.helpDoc.delHelpDocByBotHash(
-                        botHash=plugin_event.bot_info.hash, helpdocKey=tmp_helpdoc_key
-                    )
+                    if not _commitConfig(
+                        plugin_event, OlivaDiceCore.helpDoc.delHelpDocByBotHash,
+                        botHash=plugin_event.bot_info.hash, helpdocKey=tmp_helpdoc_key,
+                    ):
+                        return
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strHelpdocDel'], dictTValue
                     )
@@ -1041,9 +1071,11 @@ def unity_reply(plugin_event, Proc):
                 elif tmp_reast_list_len >= 2:
                     tmp_helpdoc_key = tmp_reast_list[0]
                     tmp_helpdoc_val = ' '.join(tmp_reast_list[1:])
-                    OlivaDiceCore.helpDoc.setHelpDocByBotHash(
-                        botHash=plugin_event.bot_info.hash, helpdocKey=tmp_helpdoc_key, helpdocVal=tmp_helpdoc_val
-                    )
+                    if not _commitConfig(
+                        plugin_event, OlivaDiceCore.helpDoc.setHelpDocByBotHash,
+                        botHash=plugin_event.bot_info.hash, helpdocKey=tmp_helpdoc_key, helpdocVal=tmp_helpdoc_val,
+                    ):
+                        return
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strHelpdocSet'], dictTValue
                     )
@@ -1070,10 +1102,10 @@ def unity_reply(plugin_event, Proc):
                     for tmp_censor_this in tmp_censor_list_old:
                         if len(tmp_censor_this) > 0:
                             tmp_censor_list.append(tmp_censor_this)
-                    for tmp_censor_this in tmp_censor_list:
-                        OlivaDiceCore.censorAPI.addConfigList(bot_hash, tmp_censor_this)
-                    OlivaDiceCore.censorAPI.writeConfigListByHash(bot_hash)
-                    OlivaDiceCore.censorAPI.patchCensorByHash(bot_hash, tmp_censor_list)
+                    if not _commitConfig(
+                        plugin_event, OlivaDiceCore.censorAPI.changeConfigList, bot_hash, tmp_censor_list, add=True,
+                    ):
+                        return
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strAddCensor'], dictTValue
                     )
@@ -1092,10 +1124,10 @@ def unity_reply(plugin_event, Proc):
                     for tmp_censor_this in tmp_censor_list_old:
                         if len(tmp_censor_this) > 0:
                             tmp_censor_list.append(tmp_censor_this)
-                    for tmp_censor_this in tmp_censor_list:
-                        OlivaDiceCore.censorAPI.delConfigList(bot_hash, tmp_censor_this)
-                    OlivaDiceCore.censorAPI.writeConfigListByHash(bot_hash)
-                    OlivaDiceCore.censorAPI.initCensorByHash(bot_hash)
+                    if not _commitConfig(
+                        plugin_event, OlivaDiceCore.censorAPI.changeConfigList, bot_hash, tmp_censor_list, add=False,
+                    ):
+                        return
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strDelCensor'], dictTValue
                     )
@@ -1112,11 +1144,11 @@ def unity_reply(plugin_event, Proc):
                 tmp_reast_str = skipSpaceStart(tmp_reast_str)
                 tmp_reast_str = tmp_reast_str.strip(' ')
                 if tmp_reast_str == OlivaDiceCore.data.bot_content['masterKey']:
-                    OlivaDiceCore.data.bot_content['masterKey'] = str(uuid.uuid4())
-                    OlivaDiceCore.console.setMasterListAppend(
-                        plugin_event.bot_info.hash, [plugin_event.data.user_id, plugin_event.platform['platform']]
-                    )
-                    OlivaDiceCore.console.saveConsoleSwitch()
+                    if not _commitConfig(
+                        plugin_event, OlivaDiceCore.console.commitMaster, plugin_event.bot_info.hash,
+                        [plugin_event.data.user_id, plugin_event.platform['platform']], tmp_reast_str,
+                    ):
+                        return
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strBecomeMaster'], dictTValue
                     )

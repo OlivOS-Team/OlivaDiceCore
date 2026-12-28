@@ -19,9 +19,10 @@ import OlivaDiceCore
 import hashlib
 import json
 import os
-import traceback
+from contextlib import contextmanager
+from functools import partial
 
-import copy
+from . import dataWatch, lazyDataStore as storage
 
 dictPcCardData = {'unity': {}}
 
@@ -42,220 +43,347 @@ def releaseDir(dir_path):
 
 
 def dataPcCardTemplateDefaultInit():
-    dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
-    dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
-    dictGValue = OlivaDiceCore.msgCustom.dictGValue
-    dictTValue.update(dictGValue)
-
-    OlivaDiceCore.pcCardData.dictPcCardTemplateDefault = copy.deepcopy(
-        OlivaDiceCore.pcCardData.dictPcCardTemplateDefaultTemp
-    )
-
-    dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
-    releaseDir(dataDirRoot_this + '/unity')
-    releaseDir(dataDirRoot_this + '/unity/extend')
-    releaseDir(dataDirRoot_this + '/unity/extend/template')
-    dataDir = dataDirRoot_this + '/unity/extend/template'
-    dataPathList = os.listdir(dataDir)
-    for dataName in dataPathList:
-        dataPath = dataDir + '/' + dataName
-        try:
-            with open(dataPath, 'r', encoding='utf-8') as data_f:
-                tmp_dictPcCardTemplatePatch = json.loads(data_f.read())
-                for templateName in tmp_dictPcCardTemplatePatch:
-                    if templateName not in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault:
-                        OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[templateName] = copy.deepcopy(
-                            OlivaDiceCore.pcCardData.dictPcCardTemplateModel
-                        )
-                    for templateModelName in tmp_dictPcCardTemplatePatch[templateName]:
-                        if templateModelName not in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[templateName]:
-                            OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[templateName][templateModelName] = (
-                                tmp_dictPcCardTemplatePatch[templateName][templateModelName]
-                            )
-                        else:
-                            if False:
-                                # 此处等待后续实现特异化的补丁逻辑
-                                pass
-                            else:
-                                OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[templateName][templateModelName] = (
-                                    tmp_dictPcCardTemplatePatch[templateName][templateModelName]
-                                )
-        except Exception:
-            traceback.print_exc()
-            dictTValue['tName'] = '全局'
-            dictTValue['tInitDataName'] = dataName
-            OlivaDiceCore.msgReply.globalLog(
-                3,
-                OlivaDiceCore.msgCustomManager.formatReplySTRConst(dictStrConst['strInitTempDataError'], dictTValue),
-                [('OlivaDice', 'default'), ('Init', 'default')],
-            )
-
-
-def dataPcCardTotalCount():
-    total_count = 0
-    for dictPcCardData_this in dictPcCardData:
-        for dictPcCardData_hostkey_this in dictPcCardData[dictPcCardData_this]:
-            total_count += 1
-    return total_count
-
-
-def dataPcCardSave(hostKey, pcHash, dataTypes=None):
-    dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
-    releaseDir(dataDirRoot_this)
-    save_types = ('data', 'selection', 'template', 'hiy', 'mh') if dataTypes is None else tuple(dataTypes)
-    save_targets = (
-        ('data', dictPcCardData),
-        ('selection', dictPcCardSelection),
-        ('template', dictPcCardTemplate),
-        ('hiy', dictPcCardHiy),
-        ('mh', dictPcCardMH),
-    )
-    for data_type, store in save_targets:
-        if data_type not in save_types:
-            continue
-        if hostKey in store and pcHash in store[hostKey]:
-            releaseDir(dataDirRoot_this + '/' + hostKey)
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/' + data_type)
-            data_path = dataDirRoot_this + '/' + hostKey + '/pcCard/' + data_type + '/' + pcHash
-            with open(data_path, 'w', encoding='utf-8') as data_f:
-                data_f.write(json.dumps(store[hostKey][pcHash], ensure_ascii=False, indent=4))
-
-
-def dataPcCardLoad(hostKey, pcHash):
-    dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
-    releaseDir(dataDirRoot_this)
-    releaseDir(dataDirRoot_this + '/' + hostKey)
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/data')
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/selection')
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/template')
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/hiy')
-    releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/mh')
-    pcCardDataPath = dataDirRoot_this + '/' + hostKey + '/pcCard/data/' + pcHash
-    pcCardSelectionPath = dataDirRoot_this + '/' + hostKey + '/pcCard/selection/' + pcHash
-    pcCardTemplatePath = dataDirRoot_this + '/' + hostKey + '/pcCard/template/' + pcHash
-    pcCardHiyPath = dataDirRoot_this + '/' + hostKey + '/pcCard/hiy/' + pcHash
-    pcCardMHPath = dataDirRoot_this + '/' + hostKey + '/pcCard/mh/' + pcHash
-    if hostKey not in dictPcCardData:
-        dictPcCardData[hostKey] = {}
-    if pcHash not in dictPcCardData[hostKey]:
-        dictPcCardData[hostKey][pcHash] = {}
-    if hostKey not in dictPcCardSelection:
-        dictPcCardSelection[hostKey] = {}
-    if pcHash not in dictPcCardSelection[hostKey]:
-        dictPcCardSelection[hostKey][pcHash] = {}
-    if hostKey not in dictPcCardTemplate:
-        dictPcCardTemplate[hostKey] = {}
-    if pcHash not in dictPcCardTemplate[hostKey]:
-        dictPcCardTemplate[hostKey][pcHash] = {}
-    if hostKey not in dictPcCardHiy:
-        dictPcCardHiy[hostKey] = {}
-    if pcHash not in dictPcCardHiy[hostKey]:
-        dictPcCardHiy[hostKey][pcHash] = {}
-    if hostKey not in dictPcCardMH:
-        dictPcCardMH[hostKey] = {}
-    if pcHash not in dictPcCardMH[hostKey]:
-        dictPcCardMH[hostKey][pcHash] = {}
-    if os.path.exists(pcCardDataPath):
-        with open(pcCardDataPath, 'r', encoding='utf-8') as pcCardDataPath_f:
-            dictPcCardData[hostKey][pcHash] = jsonDataLoadSafe(pcCardDataPath_f, '人物卡', f'{hostKey}/{pcHash}')
-    if os.path.exists(pcCardSelectionPath):
-        with open(pcCardSelectionPath, 'r', encoding='utf-8') as pcCardSelectionPath_f:
-            dictPcCardSelection[hostKey][pcHash] = jsonDataLoadSafe(
-                pcCardSelectionPath_f, '人物卡', f'{hostKey}/{pcHash}'
-            )
-    if os.path.exists(pcCardTemplatePath):
-        with open(pcCardTemplatePath, 'r', encoding='utf-8') as pcCardTemplatePath_f:
-            dictPcCardTemplate[hostKey][pcHash] = jsonDataLoadSafe(
-                pcCardTemplatePath_f, '人物卡', f'{hostKey}/{pcHash}'
-            )
-    if os.path.exists(pcCardHiyPath):
-        with open(pcCardHiyPath, 'r', encoding='utf-8') as pcCardHiyPath_f:
-            dictPcCardHiy[hostKey][pcHash] = jsonDataLoadSafe(pcCardHiyPath_f, '人物卡', f'{hostKey}/{pcHash}')
-    if os.path.exists(pcCardMHPath):
-        with open(pcCardMHPath, 'r', encoding='utf-8') as pcCardMHPath_f:
-            dictPcCardMH[hostKey][pcHash] = jsonDataLoadSafe(pcCardMHPath_f, '人物卡', f'{hostKey}/{pcHash}')
-
-
-def jsonDataLoadSafe(data_f, dataType, dataName):
-    tmp_userConfigData = {}
-    try:
-        tmp_userConfigData = json.loads(data_f.read())
-    except Exception as e:
-        tmp_log_str = OlivaDiceCore.msgCustomManager.formatReplySTRConst(
-            OlivaDiceCore.msgCustom.dictStrConst['strInitDataError'],
-            {'tInitDataType': dataType, 'tInitDataName': dataName, 'tResult': str(e)},
-        )
-        OlivaDiceCore.msgReply.globalLog(3, tmp_log_str, [('OlivaDice', 'default'), ('Init', 'default')])
-        tmp_userConfigData = {}
-    return tmp_userConfigData
-
-
-def dataPcCardLoadAll():
-    # 与逐张调用 dataPcCardLoad 的结果一致，但每个目录只列一次，
-    # 并通过 dataLoadCache 快照跳过未变化文件的打开与读取
-    dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
-    releaseDir(dataDirRoot_this)
-    snapshot = OlivaDiceCore.dataLoadCache.DataLoadSnapshot('pcCard', '人物卡')
-    with OlivaDiceCore.dataLoadCache.pauseGC():
-        pcCardDataHostList = os.listdir(dataDirRoot_this)
-        for pcCardDataHostList_this in pcCardDataHostList:
-            hostKey = pcCardDataHostList_this
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard')
-            releaseDir(dataDirRoot_this + '/' + hostKey + '/pcCard/data')
-            pcCardDataPCHashList, pcCardDataEntries = OlivaDiceCore.dataLoadCache.scanDir(
-                dataDirRoot_this + '/' + hostKey + '/pcCard/data'
-            )
-            if len(pcCardDataPCHashList) == 0:
-                continue
-            dataPcCardLoadHost(snapshot, hostKey, pcCardDataPCHashList, pcCardDataEntries)
-    snapshot.finish()
-
-
-def dataPcCardLoadHost(snapshot, hostKey, pcHashList, dataEntries):
-    dataDirRoot_this = OlivaDiceCore.data.dataDirRoot
-    pcCardDir = dataDirRoot_this + '/' + hostKey + '/pcCard'
-    dataTypeList = [
-        ['data', dictPcCardData],
-        ['selection', dictPcCardSelection],
-        ['template', dictPcCardTemplate],
-        ['hiy', dictPcCardHiy],
-        ['mh', dictPcCardMH],
-    ]
-    dirEntries = {}
-    for dataType, dataDict in dataTypeList:
-        releaseDir(pcCardDir + '/' + dataType)
-        if dataType == 'data':
-            dirEntries[dataType] = dataEntries
-        else:
-            dirEntries[dataType] = OlivaDiceCore.dataLoadCache.scanDir(pcCardDir + '/' + dataType)[1]
-        if hostKey not in dataDict:
-            dataDict[hostKey] = {}
-    for pcHash in pcHashList:
-        for dataType, dataDict in dataTypeList:
-            if pcHash not in dataDict[hostKey]:
-                dataDict[hostKey][pcHash] = {}
-        for dataType, dataDict in dataTypeList:
-            entryKey = OlivaDiceCore.dataLoadCache.getScanEntry(dirEntries[dataType], pcHash)
-            if entryKey is None:
-                continue
-            dataPath = pcCardDir + '/' + dataType + '/' + pcHash
-            dataDict[hostKey][pcHash] = snapshot.load(dataPath, entryKey, f'{hostKey}/{pcHash}')
+    OlivaDiceCore.resourceCache.initTemplates()
 
 
 def dataPcCardTemplateInit():
-    for temp_this in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault:
-        if 'synonyms' in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[temp_this]:
-            tmp_res = {}
-            for key_this in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[temp_this]['synonyms']:
-                tmp_res_res = [key_this.upper()]
-                for res_this in OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[temp_this]['synonyms'][key_this]:
-                    if res_this.upper() not in tmp_res_res:
-                        tmp_res_res.append(res_this.upper())
-                tmp_res[key_this.upper()] = tmp_res_res
-            OlivaDiceCore.pcCardData.dictPcCardTemplateDefault[temp_this]['synonyms'] = tmp_res
+    OlivaDiceCore.resourceCache.normalizeTemplates(OlivaDiceCore.pcCardData.dictPcCardTemplateDefault)
     dictPcCardTemplateDefault['unity'] = OlivaDiceCore.pcCardData.dictPcCardTemplateDefault.copy()
+
+
+cardTypes = ('data', 'selection', 'template', 'hiy', 'mh')
+_lazy = False
+# 原地修改不会经过 Mapping.__setitem__。只为已加载的值保留上次读写的文件状态和内容指纹。
+_baselines = {}
+_invalid = set()
+_pendingSave = set()
+_baselineRoot = None
+
+
+def _bindRoot():
+    global _baselineRoot
+    root = OlivaDiceCore.data.dataDirRoot
+    if _baselineRoot != root:
+        _baselines.clear()
+        _invalid.clear()
+        _pendingSave.clear()
+        _baselineRoot = root
+
+
+def cardStore(kind):
+    if kind == 'data':
+        return dictPcCardData
+    if kind == 'selection':
+        return dictPcCardSelection
+    if kind == 'template':
+        return dictPcCardTemplate
+    if kind == 'hiy':
+        return dictPcCardHiy
+    if kind == 'mh':
+        return dictPcCardMH
+    raise KeyError(kind)
+
+
+def _path(host, kind, name):
+    return os.path.join(OlivaDiceCore.data.dataDirRoot, host, 'pcCard', kind, name)
+
+
+def _signature(value):
+    return hash(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+
+
+def _remember(key, value, stamp):
+    _baselines[key] = stamp, _signature(value)
+    _invalid.discard(key)
+    dataWatch.track(_path(*key), stamp)
+
+
+def _readCard(host, kind, name, verify=False):
+    key = host, kind, name
+    path = _path(*key)
+    stamp = storage.fileStamp(path)
+    try:
+        value = storage.readRecord(path, '人物卡', f'{host}/{kind}/{name}') if stamp else None
+    except ValueError:
+        _invalid.add(key)
+        raise
+    if verify and storage.fileStamp(path) != stamp:
+        raise OSError('读取期间人物卡发生变化')
+    if value is None:
+        value = {}
+        stamp = None
+    _remember(key, value, stamp)
+    return value
+
+
+def _coldCard(host, kind, name):
+    try:
+        return _readCard(host, kind, name)
+    except ValueError:
+        return {}
+
+
+def _newStore(host, kind, names):
+    if _lazy:
+        return storage.LazyStore(names, partial(_coldCard, host, kind), lock=storage.ioLock)
+    return {}
+
+
+def _loaded(store, name):
+    return store.isLoaded(name) if isinstance(store, storage.LazyStore) else name in store
+
+
+def _changed(key, value):
+    base = _baselines.get(key)
+    return bool(value) if base is None else base[1] != _signature(value)
+
+
+def dataPcCardTotalCount():
+    return sum(map(len, dictPcCardData.values()))
+
+
+@storage.serialized
+def dataPcCardSave(hostKey, pcHash, dataTypes=None):
+    _bindRoot()
+    for kind in cardTypes if dataTypes is None else dataTypes:
+        if kind not in cardTypes:
+            continue
+        store = cardStore(kind).get(hostKey)
+        if store is None or pcHash not in store:
+            continue
+        key = hostKey, kind, pcHash
+        path = _path(*key)
+        # 先取值再写。五类一并保存时，尚未访问的附属文件不能被截断或用空字典覆盖。
+        value = store[pcHash]
+        if key in _invalid:
+            if _changed(key, value):
+                _pendingSave.add(key)
+            storage.warn(f'跳过损坏的人物卡文件：{hostKey}/{kind}/{pcHash}')
+            continue
+        base = _baselines.get(key)
+        stamp = storage.fileStamp(path)
+        if stamp != (base[0] if base else None):
+            if base and not _changed(key, value):
+                refreshCardFile(*key)
+                continue
+            if stamp is not None:
+                try:
+                    storage.readRecord(path, '人物卡', f'{hostKey}/{kind}/{pcHash}')
+                except ValueError:
+                    _invalid.add(key)
+                    _pendingSave.add(key)
+                    continue
+            storage.preserveConflict(path)
+        signature = _signature(value)
+        if base and stamp and base[1] == signature:
+            _pendingSave.discard(key)
+            continue
+        _pendingSave.add(key)
+        storage.atomicWrite(path, value)
+        stamp = storage.fileStamp(path)
+        _pendingSave.discard(key)
+        _baselines[key] = stamp, signature
+        dataWatch.track(path, stamp)
+
+
+@storage.serialized
+def flushCardWrites():
+    for host, kind, name in tuple(_pendingSave):
+        if (host, kind, name) in _invalid:
+            refreshCardFile(host, kind, name)
+        else:
+            dataPcCardSave(host, name, (kind,))
+    if _pendingSave:
+        raise OSError('仍有人物卡因原文件损坏无法保存，请修复后再重载')
+
+
+@storage.serialized
+def dataPcCardLoad(hostKey, pcHash):
+    _bindRoot()
+    for kind in cardTypes:
+        hosts = cardStore(kind)
+        if hostKey not in hosts:
+            hosts[hostKey] = _newStore(hostKey, kind, ())
+        store = hosts[hostKey]
+        if pcHash in store and not os.path.isfile(_path(hostKey, kind, pcHash)):
+            continue
+        try:
+            store[pcHash] = _readCard(hostKey, kind, pcHash)
+        except ValueError:
+            if pcHash not in store:
+                store[pcHash] = {}
+
+
+def _indexHost(host, snapshot=None):
+    directory = _path(host, 'data', '')
+    os.makedirs(directory, exist_ok=True)
+    if snapshot is not None:
+        names, entries = OlivaDiceCore.dataLoadCache.scanDir(directory)
+        names = [n for n in names if OlivaDiceCore.dataLoadCache.getScanEntry(entries, n)]
+    else:
+        names = []
+        with os.scandir(directory) as files:
+            for entry in files:
+                if not entry.name.endswith('.tmp') and entry.is_file():
+                    names.append(entry.name)
+                    if not dataWatch.nativeActive():
+                        dataWatch.track(entry.path, OlivaDiceCore.dataLoadCache.getEntryKey(entry))
+    for kind in cardTypes:
+        cardStore(kind)[host] = _newStore(host, kind, names)
+    if snapshot is not None and names:
+        dataPcCardLoadHost(snapshot, host, names, entries)
+    elif not _lazy:
+        for name in names:
+            dataPcCardLoad(host, name)
+
+
+@storage.serialized
+def dataPcCardLoadAll():
+    global _lazy
+    _bindRoot()
+    _lazy = OlivaDiceCore.console.getConsoleSwitchByHash('initLazyLoad', 'unity') == 1
+    root = OlivaDiceCore.data.dataDirRoot
+    os.makedirs(os.path.join(root, 'unity'), exist_ok=True)
+    for kind in cardTypes:
+        cardStore(kind).clear()
+    _baselines.clear()
+    _invalid.clear()
+    _pendingSave.clear()
+    snapshot = None if _lazy else OlivaDiceCore.dataLoadCache.DataLoadSnapshot('pcCard', '人物卡')
+    with OlivaDiceCore.dataLoadCache.pauseGC(), os.scandir(root) as hosts:
+        for host in hosts:
+            if host.is_dir():
+                _indexHost(host.name, snapshot)
+    if snapshot is not None:
+        snapshot.finish()
+
+
+def dataPcCardLoadHost(snapshot, hostKey, pcHashList, dataEntries):
+    targets = []
+    for kind in cardTypes:
+        directory = _path(hostKey, kind, '')
+        os.makedirs(directory, exist_ok=True)
+        entries = dataEntries if kind == 'data' else OlivaDiceCore.dataLoadCache.scanDir(directory)[1]
+        targets.append((kind, cardStore(kind).setdefault(hostKey, {}), entries))
+    # 快照以卡为主序流式读取。切回全量时不能打乱已有快照的条目顺序。
+    for name in pcHashList:
+        for kind, store, entries in targets:
+            stamp = OlivaDiceCore.dataLoadCache.getScanEntry(entries, name)
+            key = hostKey, kind, name
+            if not stamp:
+                store[name] = {}
+                continue
+            path = _path(*key)
+            value = snapshot.load(path.replace(os.sep, '/'), stamp, f'{hostKey}/{name}')
+            if not isinstance(value, dict) or snapshot.lastInvalid:
+                _invalid.add(key)
+                store[name] = {}
+                continue
+            store[name] = value
+            _remember(key, value, stamp)
+
+
+@contextmanager
+def replaceHost(host):
+    old = {kind: cardStore(kind).get(host) for kind in cardTypes}
+    previous = {key: value for key, value in _baselines.items() if key[0] == host}
+    invalid = {key for key in _invalid if key[0] == host}
+    for key in previous:
+        del _baselines[key]
+    _invalid.difference_update(invalid)
+    try:
+        _indexHost(host)
+        yield
+    except Exception:
+        for kind, store in old.items():
+            if store is None:
+                cardStore(kind).pop(host, None)
+            else:
+                cardStore(kind)[host] = store
+        for key in [k for k in _baselines if k[0] == host]:
+            del _baselines[key]
+        _baselines.update(previous)
+        _invalid.difference_update([key for key in _invalid if key[0] == host])
+        _invalid.update(invalid)
+        raise
+
+
+def cardFileStates():
+    """冷卡只需识别主文件的增删。已有值才需要核对正文是否改变。"""
+    states = {}
+    for host, store in dictPcCardData.items():
+        states[host, 'data'] = dict.fromkeys(store)
+    for (host, kind, name), (stamp, _) in _baselines.items():
+        if stamp is not None:
+            states.setdefault((host, kind), {})[name] = stamp
+    # None 只表示不必读取正文的冷卡。首次加载就损坏的热卡可能根本没有有效基线。
+    for host, kind, name in _invalid:
+        states.setdefault((host, kind), {})[name] = False
+    return states
+
+
+@storage.serialized
+def refreshCardFile(host, kind, name):
+    key = host, kind, name
+    path = _path(*key)
+    stamp = storage.fileStamp(path)
+    store = cardStore(kind).get(host)
+    if store is None:
+        if stamp is None:
+            return
+        for category in cardTypes:
+            if host not in cardStore(category):
+                cardStore(category)[host] = _newStore(host, category, ())
+        store = cardStore(kind)[host]
+    if kind == 'data' and stamp is None:
+        for category in cardTypes:
+            sibling = cardStore(category).get(host, {})
+            if _loaded(sibling, name) and _changed((host, category, name), sibling[name]):
+                storage.preserveConflict(path)
+                return
+        for category in cardTypes:
+            sibling = cardStore(category).get(host, {})
+            if name in sibling:
+                del sibling[name]
+            _baselines.pop((host, category, name), None)
+            _invalid.discard((host, category, name))
+            _pendingSave.discard((host, category, name))
+        return
+    if name not in store:
+        if kind != 'data' and name not in dictPcCardData.get(host, {}):
+            return
+        for category in cardTypes if kind == 'data' else (kind,):
+            sibling = cardStore(category)[host]
+            if name not in sibling:
+                if isinstance(sibling, storage.LazyStore):
+                    sibling.invalidate(name)
+                else:
+                    sibling[name] = _coldCard(host, category, name)
+        return
+    if not _loaded(store, name):
+        return
+    base = _baselines.get(key)
+    if base and base[0] == stamp and key not in _invalid:
+        return
+    if _changed(key, store[name]):
+        if stamp is not None:
+            try:
+                storage.readRecord(path, '人物卡', f'{host}/{kind}/{name}')
+            except ValueError:
+                _invalid.add(key)
+                return
+        storage.preserveConflict(path)
+        _invalid.discard(key)
+        _baselines[key] = stamp, base[1] if base else None
+        if key in _pendingSave:
+            dataPcCardSave(host, name, (kind,))
+        return
+    try:
+        value = _readCard(*key, verify=True)
+    except ValueError:
+        return
+    store[name] = value
+    _pendingSave.discard(key)
 
 
 def pcCardTemplateDisplayName(templateName):
@@ -271,13 +399,9 @@ def pcCardTemplateDisplayName(templateName):
     return name
 
 
+@storage.serialized
 def pcCardRebase(pcHash, pcCardName, hagId=None):
     lockList_key = 'lockList'
-    pcCardNameOld = None
-    dict_pcCardNameOld = {}
-    dict_pcCardTemplateOld = {}
-    dict_pcCardHiyOld = {}
-    dict_pcCardMHOld = {}
     if pcHash not in dictPcCardSelection['unity']:
         dictPcCardSelection['unity'][pcHash] = {}
     pcCardNameOld = pcCardDataGetSelectionKey(pcHash, hagId)
@@ -291,48 +415,13 @@ def pcCardRebase(pcHash, pcCardName, hagId=None):
         for hagId_this in dictPcCardSelection['unity'][pcHash][lockList_key]:
             if pcCardNameOld == dictPcCardSelection['unity'][pcHash][lockList_key][hagId_this]:
                 dictPcCardSelection['unity'][pcHash][lockList_key][hagId_this] = pcCardName
-    if pcCardNameOld is not None:
-        if pcHash in dictPcCardData['unity']:
-            if pcCardNameOld in dictPcCardData['unity'][pcHash]:
-                dict_pcCardNameOld = dictPcCardData['unity'][pcHash][pcCardNameOld].copy()
-                dictPcCardData['unity'][pcHash].pop(pcCardNameOld)
-        else:
-            dictPcCardData['unity'][pcHash] = {}
-    else:
-        dictPcCardData['unity'][pcHash] = {}
-    dictPcCardData['unity'][pcHash][pcCardName] = dict_pcCardNameOld
-    if pcCardNameOld is not None:
-        if pcHash in dictPcCardTemplate['unity']:
-            if pcCardNameOld in dictPcCardTemplate['unity'][pcHash]:
-                dict_pcCardTemplateOld = dictPcCardTemplate['unity'][pcHash][pcCardNameOld].copy()
-                dictPcCardTemplate['unity'][pcHash].pop(pcCardNameOld)
-        else:
-            dictPcCardTemplate['unity'][pcHash] = {}
-    else:
-        dictPcCardTemplate['unity'][pcHash] = {}
-    dictPcCardTemplate['unity'][pcHash][pcCardName] = dict_pcCardTemplateOld
-    # 处理hiy统计数据的重命名
-    if pcCardNameOld is not None:
-        if pcHash in dictPcCardHiy['unity']:
-            if pcCardNameOld in dictPcCardHiy['unity'][pcHash]:
-                dict_pcCardHiyOld = dictPcCardHiy['unity'][pcHash][pcCardNameOld].copy()
-                dictPcCardHiy['unity'][pcHash].pop(pcCardNameOld)
-        else:
-            dictPcCardHiy['unity'][pcHash] = {}
-    else:
-        dictPcCardHiy['unity'][pcHash] = {}
-    dictPcCardHiy['unity'][pcHash][pcCardName] = dict_pcCardHiyOld
-    # 处理神话淬炼数据的重命名
-    if pcCardNameOld is not None:
-        if pcHash in dictPcCardMH['unity']:
-            if pcCardNameOld in dictPcCardMH['unity'][pcHash]:
-                dict_pcCardMHOld = dictPcCardMH['unity'][pcHash][pcCardNameOld].copy()
-                dictPcCardMH['unity'][pcHash].pop(pcCardNameOld)
-        else:
-            dictPcCardMH['unity'][pcHash] = {}
-    else:
-        dictPcCardMH['unity'][pcHash] = {}
-    dictPcCardMH['unity'][pcHash][pcCardName] = dict_pcCardMHOld
+    # 选择文件可能独立于数据文件被移除。没有选中项不等于没有卡，不能重建整个用户。
+    for store in (dictPcCardData, dictPcCardTemplate, dictPcCardHiy, dictPcCardMH):
+        records = store['unity'].setdefault(pcHash, {})
+        if pcCardNameOld in records and pcCardNameOld != pcCardName:
+            records[pcCardName] = records.pop(pcCardNameOld)
+        elif pcCardName not in records:
+            records[pcCardName] = {}
     dataPcCardSave('unity', pcHash)
     return True
 
@@ -367,6 +456,7 @@ def pcCardDataSkillNameMapper(pcHash, skillName, flagShow=False, hagId=None):
     return res
 
 
+@storage.serialized
 def pcCardDataSetBySkillName(
     pcHash, skillName, skillValue, pcCardName='default', hitList=None, forceMapping=False, hagId=None, save=True
 ):
@@ -456,6 +546,7 @@ def pcCardDataSetBySkillName(
         dataPcCardSave('unity', pcHash, dataTypes=save_types)
 
 
+@storage.serialized
 def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default', save=True):
     tmp_pc_card_name_key = pcCardName
     if pcHash in dictPcCardData['unity']:
@@ -539,6 +630,7 @@ def pcCardDataGetSelectionKey(pcHash, hagId=None):
     return tmp_pc_card_name_key
 
 
+@storage.serialized
 def pcCardDataSetSelectionKey(pcHash, pcCardName, forceSwitch=False, save=True):
     selection_key = 'selection'
     tmp_pc_card_name_key = pcCardName
@@ -557,6 +649,7 @@ def pcCardDataSetSelectionKey(pcHash, pcCardName, forceSwitch=False, save=True):
         return False
 
 
+@storage.serialized
 def pcCardDataDelSelectionKey(pcHash, pcCardName, skipDel=False):
     selection_key = 'selection'
     lockList_key = 'lockList'
@@ -619,6 +712,7 @@ def pcCardDataDelSelectionKey(pcHash, pcCardName, skipDel=False):
         return False
 
 
+@storage.serialized
 def pcCardDataSetSelectionKeyLock(pcHash, pcCardName, hagID, save=True):
     lockList_key = 'lockList'
     tmp_pc_card_name_key = pcCardName
@@ -649,6 +743,7 @@ def pcCardDataGetSelectionKeyLock(pcHash, hagID):
     return tmp_pc_card_name_key
 
 
+@storage.serialized
 def pcCardDataDelSelectionKeyLock(pcHash, hagID):
     lockList_key = 'lockList'
     if pcHash in dictPcCardSelection['unity']:
@@ -937,6 +1032,7 @@ def _resolveOldCardTemplate(card_tpl_entry, selection_key='template'):
     return old_template_raw, {}
 
 
+@storage.serialized
 def pcCardDataSetTemplateKey(pcHash, pcCardName, templateName='default', ruleName='default'):
     selection_key = 'template'
     selection_key_2 = 'checkRules'
@@ -1134,6 +1230,7 @@ def getHagIDFromMsg(plugin_event, Proc):
     return tmp_hagID
 
 
+@storage.serialized
 def pcCardDataSetHiyKey(pcHash, pcCardName, hiyKey, value):
     """
     设置人物卡骰点统计数据
@@ -1194,6 +1291,7 @@ def pcCardDataGetAllHiyKeys(pcHash, pcCardName):
 
 
 # 神话淬炼相关函数
+@storage.serialized
 def checkMythicHardening(pcHash, pcName, hagId=None):
     """
     检查人物卡是否符合神话淬炼条件（克苏鲁神话技能点数 > 理智值）
@@ -1228,6 +1326,7 @@ def getMythicHardeningStatus(pcHash, pcName):
     return False
 
 
+@storage.serialized
 def setMythicHardeningStatus(pcHash, pcName, status):
     """
     手动设置人物卡的神话淬炼状态
@@ -1240,6 +1339,7 @@ def setMythicHardeningStatus(pcHash, pcName, status):
     dataPcCardSave('unity', pcHash, dataTypes=('mh',))
 
 
+@storage.serialized
 def delMythicHardeningStatus(pcHash, pcName):
     """
     删除人物卡的神话淬炼状态
@@ -1253,6 +1353,7 @@ def delMythicHardeningStatus(pcHash, pcName):
     return False
 
 
+@storage.serialized
 def clearMythicHardeningStatus(pcHash):
     """
     清空某个用户的所有神话淬炼状态
@@ -1295,6 +1396,7 @@ def pcCardDataGetTemplateDataByKey(pcHash, pcCardName, dataKey, resDefault=None)
     return tmp_pc_template_name_key
 
 
+@storage.serialized
 def pcCardDataSetTemplateDataByKey(pcHash, pcCardName, dataKey, dataContent):
     selection_key = dataKey
     tmp_pc_card_name_key = pcCardName
@@ -1321,6 +1423,7 @@ def pcCardDataGetUserAll(pcHash):
 
 
 # 获取某用户当前人物卡技能表
+@storage.serialized
 def pcCardDataGetByPcName(pcHash, hagId=None):
     tmp_skill_list = {}
     tmp_pc_card_name_key = 'default'
