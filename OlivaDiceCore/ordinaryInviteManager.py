@@ -36,12 +36,10 @@ def checkGroupMemberIncreaseDedup(bot_hash, group_key, user_key):
 
 
 def unity_group_invite_request(plugin_event, Proc):
-    flag_enable_default = 1
-    flag_enable = 1
-    flag_enable = OlivaDiceCore.console.getConsoleSwitchByHash('autoAcceptGroupAdd', 'unity')
+    # 入群邀请只看收到请求的账号，不继承全局或主账号开关。
     flag_enable = OlivaDiceCore.console.getConsoleSwitchByHash('autoAcceptGroupAdd', plugin_event.bot_info.hash)
     if flag_enable is None:
-        flag_enable = flag_enable_default
+        flag_enable = 1
 
     if flag_enable == 1:
         tmp_data = plugin_event.set_group_add_request(plugin_event.data.flag, 'invite', True, '')  # NOQA: F841
