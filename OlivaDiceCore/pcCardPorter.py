@@ -768,6 +768,7 @@ def _uniqueCardName(existing, name):
         idx += 1
 
 
+@OlivaDiceCore.lazyDataStore.serialized
 def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
     """把 user 数据写入目标 pcHash 的五份存储, 返回统计"""
     hostKey = 'unity'

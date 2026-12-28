@@ -340,6 +340,7 @@ class DataLoadSnapshot(object):
 
         key 为 scanDir 记录的目录项状态；为 False（取不到状态）时不使用快照、也不写入快照。
         """
+        self.lastInvalid = False
         if not key:
             key = None
         data = None
@@ -371,6 +372,7 @@ class DataLoadSnapshot(object):
             return {}
         self.countRead += 1
         res, flag_ok = jsonDataParseSafe(data, self.dataType, dataName)
+        self.lastInvalid = not flag_ok
         # 读取过程中文件被改动时大小会对不上，这种情况不写入快照，下次重新读取
         if flag_ok and key is not None and len(data) == key[1]:
             try:

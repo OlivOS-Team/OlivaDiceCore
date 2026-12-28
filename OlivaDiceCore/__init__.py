@@ -15,6 +15,8 @@ _  / / /_  /  __  / __ | / /__  /| |_  / / /__  / _  /    __  __/
 """
 
 import OlivOS
+from . import lazyDataStore
+from . import dataWatch
 from . import main
 from . import data
 from . import msgEvent
@@ -41,3 +43,5 @@ from . import pulse
 from . import crossHook
 from . import webTool
 from . import dataLoadCache
+from . import configCache
+from . import resourceCache

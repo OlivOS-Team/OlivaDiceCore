@@ -20,8 +20,13 @@ import os
 import codecs
 import copy
 import time
-import json
 import traceback
+
+from . import lazyDataStore, resourceCache
+
+_CONFIG = 'censor.json'
+# 兼容先读写词表、稍后才调用 rebuild 的管理页；若半途退出，下轮轮询也会更新匹配器。
+_dirty = set()
 
 gCensorDFA = {}
 
@@ -39,79 +44,79 @@ def formatUTF8WithBOM(data: bytes):
     return res
 
 
+def _readWords(path):
+    with open(path, encoding='utf-8-sig') as file:
+        return file.read().split('\n')
+
+
 def readListFromFile(path):
-    res = []
     try:
-        with open(path, 'rb') as path_f:
-            path_fs = formatUTF8WithBOM(path_f.read()).decode('utf-8')
-            res = path_fs.replace('\r\n', '\n').split('\n')
-    except Exception:
-        res = []
-    return res
+        return _readWords(path)
+    except (OSError, UnicodeError) as error:
+        lazyDataStore.warn('读取敏感词文件[%s]失败: %s' % (path, error))
+        return []
+
+
+def _validate(data):
+    words = data.setdefault('censorList', [])
+    if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
+        raise ValueError('censorList 应为字符串列表')
+    return data
+
+
+def _restoreConfig(bot):
+    saved = resourceCache.savedConfig(bot, _CONFIG)
+    gCensorConfigList[bot] = copy.deepcopy(saved if saved is not None else gCensorConfigListUnitTemplate)
 
 
 def readConfigListByHash(bot_hash):
-    res = copy.deepcopy(gCensorConfigListUnitTemplate)
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console')
-    fileDir = OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console'
-    fileName = 'censor.json'
-    path = fileDir + '/' + fileName
-    try:
-        with open(path, 'rb') as path_f:
-            path_fs = formatUTF8WithBOM(path_f.read()).decode('utf-8')
-            res = json.loads(path_fs)
-    except Exception:
-        res = copy.deepcopy(gCensorConfigListUnitTemplate)
-    gCensorConfigList[bot_hash] = res
+    with resourceCache.ioLock:
+        resourceCache.readConfig(bot_hash, _CONFIG, _validate, force=True)
+        _restoreConfig(bot_hash)
+        _dirty.add(bot_hash)
 
 
 def reloadConfigList(bot_hash):
-    # 从 console/censor.json 重新读入，覆盖内存里还没落盘的修改。
-    # 文件不存在按空表；文件在但读不出来就抛错，不改内存。
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console')
-    path = OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console/censor.json'
-    if not os.path.isfile(path):
-        return setConfigList(bot_hash, [])
-    try:
-        with open(path, 'rb') as path_f:
-            raw = json.loads(formatUTF8WithBOM(path_f.read()).decode('utf-8'))
-    except Exception as error:
-        raise ValueError('读取敏感词文件失败: %s' % error)
-    if not isinstance(raw, dict) or not isinstance(raw.get('censorList'), list):
-        raise ValueError('敏感词文件格式不正确')
-    return setConfigList(bot_hash, raw.get('censorList'))
+    # 管理面板随后调用 rebuildCensorByHash；重读不回写文件。
+    with resourceCache.ioLock:
+        resourceCache.readConfig(bot_hash, _CONFIG, _validate, force=True, strict=True)
+        _restoreConfig(bot_hash)
+        _dirty.add(bot_hash)
+        return list(getConfigList(bot_hash))
+
+
+def _commit(bot, data):
+    # 保存失败时保留 addConfigList/delConfigList 的待提交内容，不能退回旧基线。
+    resourceCache.saveConfig(bot, _CONFIG, _validate(data), _validate)
+    _dirty.add(bot)
+    _restoreConfig(bot)
 
 
 def writeConfigListByHash(bot_hash):
-    res = copy.deepcopy(gCensorConfigListUnitTemplate)
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console')
-    fileDir = OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/console'
-    fileName = 'censor.json'
-    path = fileDir + '/' + fileName
-    if bot_hash in gCensorConfigList:
-        res = gCensorConfigList[bot_hash]
-    try:
-        with open(path, 'w', encoding='utf-8') as path_f:
-            path_fs = json.dumps(res, ensure_ascii=False, indent=4)
-            path_f.write(path_fs)
-    except Exception:
-        pass
+    with resourceCache.ioLock:
+        data = gCensorConfigList.get(bot_hash, gCensorConfigListUnitTemplate)
+        _commit(bot_hash, copy.deepcopy(data))
 
 
 def addConfigList(bot_hash, setWord):
-    if (
-        bot_hash in gCensorConfigList
-        and 'censorList' in gCensorConfigList[bot_hash]
-        and type(gCensorConfigList[bot_hash]['censorList']) is list
-    ):
-        if setWord not in gCensorConfigList[bot_hash]['censorList']:
-            gCensorConfigList[bot_hash]['censorList'].append(setWord)
+    with resourceCache.ioLock:
+        words = getConfigList(bot_hash)
+        if setWord not in words:
+            words.append(setWord)
+
+
+def changeConfigList(bot_hash, words, add):
+    # 命令增删和刷盘必须位于同一临界区，保留原命令不截断词条的语义。
+    with resourceCache.ioLock:
+        current = getConfigList(bot_hash)
+        if add:
+            updated = list(dict.fromkeys([*current, *words]))
+        else:
+            removed = set(words)
+            updated = [word for word in current if word not in removed]
+        if current != updated:
+            _commit(bot_hash, {**gCensorConfigList.get(bot_hash, {}), 'censorList': updated})
+            rebuildCensorByHash(bot_hash)
 
 
 censorWordMaxLen = 64
@@ -187,10 +192,8 @@ def summarizeCensorAdds(existing, raw_lines):
 def setConfigList(bot_hash, word_list):
     # 全量替换某个账号的自定义敏感词表,返回实际写入的列表。
     res = normalizeCensorWordList(word_list)
-    if bot_hash not in gCensorConfigList or type(gCensorConfigList[bot_hash]) is not dict:
-        gCensorConfigList[bot_hash] = copy.deepcopy(gCensorConfigListUnitTemplate)
-    gCensorConfigList[bot_hash]['censorList'] = res
-    writeConfigListByHash(bot_hash)
+    with resourceCache.ioLock:
+        _commit(bot_hash, {**gCensorConfigList.get(bot_hash, {}), 'censorList': res})
     return list(res)
 
 
@@ -231,18 +234,19 @@ def listCensorFiles(bot_hash):
     return files
 
 
+def _loadWords(bot):
+    gCensorList[bot] = [word for _, lines in resourceCache.contents(bot, 'censor') for word in lines]
+
+
 def reloadCensorFiles(bot_hash):
-    # 把当前范围的文本库重新读进内存。不写文件。读目录失败则保持原内存。
-    directory = censorFileDir(bot_hash)
-    if not os.path.isdir(directory):
-        gCensorList[bot_hash] = []
-        return []
-    files = listCensorFiles(bot_hash)
-    words = []
-    for item in files:
-        words.extend(item['lines'])
-    gCensorList[bot_hash] = words
-    return files
+    with resourceCache.ioLock:
+        resourceCache.scan(bot_hash, 'censor', _readWords, force=True, strict=True)
+        _loadWords(bot_hash)
+        _dirty.add(bot_hash)
+        return [
+            {'name': name, 'lines': lines.copy(), 'count': sum(1 for line in lines if line.strip())}
+            for name, lines in sorted(resourceCache.contents(bot_hash, 'censor'))
+        ]
 
 
 def getCensorSnapshot(bot_hash):
@@ -255,12 +259,13 @@ def getCensorSnapshot(bot_hash):
 
 
 def rebuildCensorByHash(bot_hash):
-    # 词表变更后重建匹配器。unity 是全局词表,所有账号都要重建。
-    if bot_hash == 'unity':
-        for target_hash in list(gCensorInfoList.keys()):
-            initCensorByHash(target_hash)
-        return
-    initCensorByHash(bot_hash)
+    with resourceCache.ioLock:
+        if bot_hash == 'unity':
+            for target_hash in gCensorInfoList:
+                initCensorByHash(target_hash)
+            _dirty.discard('unity')
+        else:
+            initCensorByHash(bot_hash)
 
 
 def getConfigList(bot_hash):
@@ -275,59 +280,53 @@ def getConfigList(bot_hash):
 
 
 def delConfigList(bot_hash, setWord):
-    if (
-        bot_hash in gCensorConfigList
-        and 'censorList' in gCensorConfigList[bot_hash]
-        and type(gCensorConfigList[bot_hash]['censorList']) is list
-    ):
-        gCensorConfigList[bot_hash]['censorList']
-        if setWord in gCensorConfigList[bot_hash]['censorList']:
-            gCensorConfigList[bot_hash]['censorList'].remove(setWord)
+    with resourceCache.ioLock:
+        words = getConfigList(bot_hash)
+        if setWord in words:
+            words.remove(setWord)
+
+
+def _hasLocalChanges(bot):
+    saved = resourceCache.savedConfig(bot, _CONFIG)
+    baseline = saved if saved is not None else gCensorConfigListUnitTemplate
+    return gCensorConfigList.get(bot, baseline) != baseline
+
+
+def refreshCensor(bots, force=False, init=False, replace=False):
+    changed = set()
+    for bot in bots if replace else ('unity', *bots):
+        config = resourceCache.readConfig(
+            bot, _CONFIG, _validate, force=force, strict=replace,
+            hasLocalChanges=None if init or replace else _hasLocalChanges,
+        )
+        if init or replace or config is not None:
+            _restoreConfig(bot)
+            if init and config is None:
+                try:
+                    writeConfigListByHash(bot)
+                except (OSError, ValueError) as error:
+                    lazyDataStore.warn('账号[%s]敏感词配置未保存: %s' % (bot, error))
+            changed.add(bot)
+        if resourceCache.scan(bot, 'censor', _readWords, force, create=init, strict=replace) or init or replace:
+            _loadWords(bot)
+            changed.add(bot)
+    # 同一轮全局和账号配置同时变化，每个受影响账号只建一次 DFA。
+    if not replace:
+        changed.update(_dirty)
+    for bot in bots if 'unity' in changed else changed:
+        initCensorByHash(bot)
+    if not replace:
+        _dirty.discard('unity')
 
 
 def initCensor(bot_info_dict):
-    dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
-    dictGValue = OlivaDiceCore.msgCustom.dictGValue
-    dictTValue.update(dictGValue)
-
-    releaseDir(OlivaDiceCore.data.dataDirRoot)
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/unity')
-    releaseDir(OlivaDiceCore.data.dataDirRoot + '/unity/censor')
-    fileDir = OlivaDiceCore.data.dataDirRoot + '/unity/censor'
-    fileList = os.listdir(fileDir)
-    censorList_unity = []
-    dictTValue['tName'] = '全局'
-    readConfigListByHash('unity')
-    writeConfigListByHash('unity')
-    for fileList_this in fileList:
-        fileName = fileList_this
-        filePath = fileDir + '/' + fileName
-        censorList_unity += readListFromFile(filePath)
-        gCensorList['unity'] = censorList_unity
-    for bot_hash in bot_info_dict:
-        dictTValue['tName'] = bot_hash
-        if bot_hash in bot_info_dict:
-            dictTValue['tName'] = '%s|%s' % (
-                bot_info_dict[bot_hash].platform['platform'],
-                str(bot_info_dict[bot_hash].id),
-            )
-        gCensorInfoList[bot_hash] = dictTValue['tName']
-        censorList_this = []
-        releaseDir(OlivaDiceCore.data.dataDirRoot)
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash)
-        releaseDir(OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/censor')
-        fileDir = OlivaDiceCore.data.dataDirRoot + '/' + bot_hash + '/censor'
-        fileList = os.listdir(fileDir)
-        readConfigListByHash(bot_hash)
-        writeConfigListByHash(bot_hash)
-        for fileList_this in fileList:
-            fileName = fileList_this
-            filePath = fileDir + '/' + fileName
-            censorList_this += readListFromFile(filePath)
-        gCensorList[bot_hash] = censorList_this
-        initCensorByHash(bot_hash)
+    with resourceCache.ioLock:
+        for bot, info in bot_info_dict.items():
+            gCensorInfoList[bot] = '%s|%s' % (info.platform['platform'], info.id)
+        refreshCensor(bot_info_dict, force=True, init=True)
 
 
+@lazyDataStore.serialized
 def initCensorByHash(bot_hash):
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
@@ -347,6 +346,7 @@ def initCensorByHash(bot_hash):
 
     time_start = time.perf_counter()
     gCensorDFA[bot_hash] = OlivaDiceCore.censorDFA.DFA(censorList_this)
+    _dirty.discard(bot_hash)
     time_end = time.perf_counter()
     dictTValue['tInitDataCount'] = str(len(censorList_this))
     dictTValue['tInitDataTimeCost'] = '%.2fms' % ((time_end - time_start) * 1000)
@@ -357,6 +357,7 @@ def initCensorByHash(bot_hash):
     )
 
 
+@lazyDataStore.serialized
 def patchCensorByHash(bot_hash, patchList: list):
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst

@@ -19,6 +19,12 @@ import OlivaDiceCore
 
 
 class Event(object):
+    if hasattr(OlivOS, 'scheduleAPI'):
+        @staticmethod
+        @OlivOS.scheduleAPI.interval(id='refresh_data', seconds=2)
+        def refresh_data(Proc):
+            OlivaDiceCore.dataWatch.poll(scheduled=True)
+
     def init(plugin_event, Proc):
         OlivaDiceCore.msgReply.unity_init(plugin_event, Proc)
 
@@ -26,6 +32,8 @@ class Event(object):
         OlivaDiceCore.msgReply.unity_init_after(plugin_event, Proc)
 
     def private_message(plugin_event, Proc):
+        if not hasattr(OlivOS, 'scheduleAPI'):
+            OlivaDiceCore.dataWatch.poll()
         # 禁用私聊
         if OlivaDiceCore.console.getConsoleSwitchByHash('disablePrivate', plugin_event.bot_info.hash) == 1:
             plugin_event.set_block()
@@ -33,6 +41,8 @@ class Event(object):
         OlivaDiceCore.msgReply.unity_reply(plugin_event, Proc)
 
     def group_message(plugin_event, Proc):
+        if not hasattr(OlivOS, 'scheduleAPI'):
+            OlivaDiceCore.dataWatch.poll()
         OlivaDiceCore.msgReply.unity_reply(plugin_event, Proc)
 
     def poke(plugin_event, Proc):
@@ -48,6 +58,8 @@ class Event(object):
         OlivaDiceCore.ordinaryInviteManager.unity_group_member_increase(plugin_event, Proc)
 
     def heartbeat(plugin_event, Proc):
+        if not hasattr(OlivOS, 'scheduleAPI'):
+            OlivaDiceCore.dataWatch.poll()
         OlivaDiceCore.pulse.unity_heartbeat(plugin_event, Proc)
 
     def save(plugin_event, Proc):

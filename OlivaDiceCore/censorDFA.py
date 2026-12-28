@@ -13,7 +13,6 @@ _  / / /_  /  __  / __ | / /__  /| |_  / / /__  / _  /    __  __/
 @Desc      :   一个基于DFA算法实现的高性能敏感词解析库
 """
 
-import copy
 import json
 
 defautDFANode = {'_is_end': True}
@@ -39,7 +38,7 @@ class DFA(object):
         self._initDFAFromList(textList)
 
     def _initDFAFromList(self, textList: list):
-        self.data = copy.deepcopy(defautDFANode)
+        self.data = defautDFANode.copy()
         self.loadl(textList)
         return self.data
 
@@ -47,10 +46,11 @@ class DFA(object):
         for textThis in textList:
             res_this = self.data
             for textThis_i in textThis:
-                if '_is_end' in res_this:
-                    res_this.pop('_is_end')
-                res_this.setdefault(textThis_i, copy.deepcopy(defautDFANode))
-                res_this = res_this[textThis_i]
+                child = res_this.get(textThis_i)
+                if child is None:
+                    res_this.pop('_is_end', None)
+                    child = res_this[textThis_i] = defautDFANode.copy()
+                res_this = child
             res_this['_is_break'] = True
         return self.data
 
