@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Get Latest Release Version Tags (incl. prerelease)
         id: getTags
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const repos = ['OlivOS', 'ChanceCustom', 'OlivaDiceWebUI'];
@@ -37,7 +37,7 @@ jobs:
               console.log(`${repo} Latest Version: ${tagName}${isPre}`);
               core.exportVariable(`${repo}Tag`, tagName);
             }
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Download & Unpack OlivOS
         run: |
           mkdir ./download
@@ -65,37 +65,37 @@ jobs:
           mkdir ./release/OlivOS-Linux/plugin/app
           echo "Unpack OlivOS Done"
       - name: Checkout OlivaDiceCore
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceCore
           path: ./download/OlivaDiceCore/
       - name: Checkout OlivaDiceJoy
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceJoy
           path: ./download/OlivaDiceJoy/
       - name: Checkout OlivaDiceLogger
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceLogger
           path: ./download/OlivaDiceLogger/
       - name: Checkout OlivaDiceMaster
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceMaster
           path: ./download/OlivaDiceMaster/
       - name: Checkout OlivaDiceOdyssey
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceOdyssey
           path: ./download/OlivaDiceOdyssey/
       - name: Checkout OlivaStoryCore
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaStoryCore
           path: ./download/OlivaStoryCore/
       - name: Checkout OlivaDiceNativeGUI
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: OlivOS-Team/OlivaDiceNativeGUI
           path: ./download/OlivaDiceNativeGUI/
@@ -145,17 +145,17 @@ jobs:
           echo "ls -R :"
           ls -R
       - name: Artifact OlivaDice-OlivOS-Win
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OlivaDice-OlivOS-Win
           path: ./release/OlivOS
       - name: Artifact OlivaDice-OlivOS-Linux
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OlivaDice-OlivOS-Linux
           path: ./release/OlivOS-Linux
       - name: Artifact OlivaDiceCore.opk
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OlivaDiceCore
           path: ./release-final/OlivaDiceCore.opk
@@ -179,7 +179,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v7
     - name: Setup Python
       uses: actions/setup-python@v6
       with:
@@ -199,7 +199,7 @@ jobs:
         cat flake8_output.log
     - name: Upload Flake8 Output
       if: failure()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: flake8_output
         path: ./flake8_output.log
