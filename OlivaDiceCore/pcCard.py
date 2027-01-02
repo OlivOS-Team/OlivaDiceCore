@@ -84,7 +84,17 @@ def cardStore(kind):
     raise KeyError(kind)
 
 
+def _validatePathPart(part, allowEmpty=False):
+    if allowEmpty and part == '':
+        return
+    if not isinstance(part, str) or not part.strip(' .') or '..' in part or any(ch in part for ch in '/\\:\0'):
+        raise ValueError(f'人物卡路径无效：{part!r}')
+
+
 def _path(host, kind, name):
+    _validatePathPart(host)
+    _validatePathPart(kind)
+    _validatePathPart(name, allowEmpty=True)
     return os.path.join(OlivaDiceCore.data.dataDirRoot, host, 'pcCard', kind, name)
 
 
@@ -156,12 +166,16 @@ def dataPcCardSave(hostKey, pcHash, dataTypes=None):
         # 先取值再写。五类一并保存时，尚未访问的附属文件不能被截断或用空字典覆盖。
         value = store[pcHash]
         if key in _invalid:
-            if _changed(key, value):
+            # 首次加载即损坏的卡（无有效基线）不允许用空壳挂起覆盖写盘，待磁盘文件修复后自动重读。
+            if key in _baselines and _changed(key, value):
                 _pendingSave.add(key)
             storage.warn(f'跳过损坏的人物卡文件：{hostKey}/{kind}/{pcHash}')
             continue
         base = _baselines.get(key)
         stamp = storage.fileStamp(path)
+        if stamp is None and not value:
+            _pendingSave.discard(key)
+            continue
         if stamp != (base[0] if base else None):
             if base and not _changed(key, value):
                 refreshCardFile(*key)
@@ -294,7 +308,7 @@ def replaceHost(host):
     try:
         _indexHost(host)
         yield
-    except Exception:
+    except BaseException:
         for kind, store in old.items():
             if store is None:
                 cardStore(kind).pop(host, None)
@@ -380,6 +394,16 @@ def refreshCardFile(host, kind, name):
         return
     base = _baselines.get(key)
     if base and base[0] == stamp and key not in _invalid:
+        return
+    if key in _invalid and base is None:
+        # 原本加载失败产生的空壳在磁盘文件修复后不得覆盖已修复的磁盘内容，直接重载磁盘版本。
+        try:
+            value = _readCard(*key, verify=True)
+        except ValueError:
+            return
+        store[name] = value
+        _pendingSave.discard(key)
+        storage.warn(f'损坏的人物卡已修复，已从磁盘重新加载：{host}/{kind}/{name}')
         return
     if _changed(key, store[name]):
         if stamp is not None:
@@ -543,7 +567,7 @@ def pcCardDataSetBySkillName(
                     tmp_skill_rd = OlivaDiceCore.onedice.RD(
                         tmp_pc_card_mapping[tmp_pc_card_mapping_hit_this],
                         tmp_template_customDefault,
-                        valueTable=tmp_skill_dict,
+                        valueTable=tmp_skill_dict.copy(),
                     )
                     tmp_skill_rd.roll()
                     if tmp_skill_rd.resError is None:
@@ -588,6 +612,7 @@ def pcCardDataDelBySkillName(pcHash, skillName, pcCardName='default', save=True)
 
 
 # 获取用户当前人物卡某技能
+@storage.serialized
 def pcCardDataGetBySkillName(pcHash, skillName, hagId=None):
     tmp_skill_value = 0
     skillName_src = pcCardDataSkillNameMapper(pcHash, skillName, flagShow=False, hagId=hagId)
@@ -599,6 +624,7 @@ def pcCardDataGetBySkillName(pcHash, skillName, hagId=None):
         return tmp_skill_value
     tmp_template_name = pcCardDataGetTemplateKey(pcHash, tmp_pc_card_name_key)
     tmp_template_defaultSkillValue = None
+    tmp_template = None
     if tmp_template_name is None:
         tmp_template_name = 'default'
     if tmp_template_name is not None:
@@ -616,19 +642,22 @@ def pcCardDataGetBySkillName(pcHash, skillName, hagId=None):
         return tmp_skill_value
     if tmp_pc_card_name_key not in dictPcCardData['unity'][pcHash]:
         return tmp_skill_value
-    if str(skillName) in dictPcCardData['unity'][pcHash][tmp_pc_card_name_key]:
-        tmp_skill_value = dictPcCardData['unity'][pcHash][tmp_pc_card_name_key][str(skillName)]
-    else:
-        pcCardDataSetBySkillName(
-            pcHash=pcHash,
-            skillName=skillName_src,
-            skillValue=tmp_skill_value,
-            pcCardName=tmp_pc_card_name_key,
-            hagId=hagId,
-        )
+    card_skills = dictPcCardData['unity'][pcHash][tmp_pc_card_name_key]
+    skill_key = str(skillName)
+    if skill_key in card_skills:
+        return card_skills[skill_key]
+    if skillName_src in card_skills:
+        return card_skills[skillName_src]
+    if isinstance(tmp_template, dict) and isinstance(tmp_template.get('synonyms'), dict):
+        aliases = tmp_template['synonyms'].get(skillName_src)
+        if isinstance(aliases, (list, tuple)):
+            for alias in aliases:
+                if alias in card_skills:
+                    return card_skills[alias]
     return tmp_skill_value
 
 
+@storage.serialized
 def pcCardDataGetSelectionKey(pcHash, hagId=None):
     selection_key = 'selection'
     lockList_key = 'lockList'
@@ -685,15 +714,17 @@ def pcCardDataDelSelectionKey(pcHash, pcCardName, skipDel=False):
         tmp_card_dict_3 = dictPcCardHiy['unity'][pcHash]
     else:
         dictPcCardHiy['unity'][pcHash] = {}
+    tmp_card_dict_4 = dictPcCardMH['unity'][pcHash] if pcHash in dictPcCardMH['unity'] else {}
     if tmp_pc_card_name_key in tmp_card_dict:
         dictPcCardData['unity'][pcHash].pop(tmp_pc_card_name_key)
         if tmp_pc_card_name_key in tmp_card_dict_2:
             dictPcCardTemplate['unity'][pcHash].pop(tmp_pc_card_name_key)
         if tmp_pc_card_name_key in tmp_card_dict_3:
             dictPcCardHiy['unity'][pcHash].pop(tmp_pc_card_name_key)
+        if tmp_pc_card_name_key in tmp_card_dict_4:
+            dictPcCardMH['unity'][pcHash].pop(tmp_pc_card_name_key)
         if pcHash not in dictPcCardSelection['unity']:
             dictPcCardSelection['unity'][pcHash] = {}
-            return False
         if not skipDel:
             if selection_key in dictPcCardSelection['unity'][pcHash]:
                 if tmp_pc_card_name_key == dictPcCardSelection['unity'][pcHash][selection_key]:
@@ -749,6 +780,7 @@ def pcCardDataSetSelectionKeyLock(pcHash, pcCardName, hagID, save=True):
         return False
 
 
+@storage.serialized
 def pcCardDataGetSelectionKeyLock(pcHash, hagID):
     lockList_key = 'lockList'
     tmp_pc_card_name_key = None
@@ -820,6 +852,7 @@ def pcCardDataGetTemplateByKey(templateName):
         return None
 
 
+@storage.serialized
 def pcCardDataGetTemplateKey(pcHash, pcCardName):
     selection_key = 'template'
     tmp_pc_template_name_key = None
@@ -835,6 +868,7 @@ def pcCardDataGetTemplateKey(pcHash, pcCardName):
     return templateName_resolved
 
 
+@storage.serialized
 def pcCardDataGetTemplateRuleKey(pcHash, pcCardName):
     selection_key = 'checkRules'
     tmp_pc_template_name_key = None
@@ -1272,6 +1306,7 @@ def pcCardDataSetHiyKey(pcHash, pcCardName, hiyKey, value):
     dataPcCardSave(hostKey, pcHash, dataTypes=('hiy',))
 
 
+@storage.serialized
 def pcCardDataGetHiyKey(pcHash, pcCardName, hiyKey):
     """
     获取人物卡骰点统计数据
@@ -1290,6 +1325,7 @@ def pcCardDataGetHiyKey(pcHash, pcCardName, hiyKey):
     return dictPcCardHiy[hostKey][pcHash][pcCardName][hiyKey]
 
 
+@storage.serialized
 def pcCardDataGetAllHiyKeys(pcHash, pcCardName):
     """
     获取人物卡所有骰点统计数据
@@ -1382,6 +1418,7 @@ def clearMythicHardeningStatus(pcHash):
     return False
 
 
+@storage.serialized
 def getAllMythicHardeningCards(pcHash):
     """
     获取某个用户所有处于神话淬炼状态的人物卡
@@ -1398,6 +1435,7 @@ def getAllMythicHardeningCards(pcHash):
 # 更通用的接口
 
 
+@storage.serialized
 def pcCardDataGetTemplateDataByKey(pcHash, pcCardName, dataKey, resDefault=None):
     selection_key = dataKey
     tmp_pc_template_name_key = resDefault
@@ -1431,6 +1469,7 @@ def pcCardDataSetTemplateDataByKey(pcHash, pcCardName, dataKey, dataContent):
         return False
 
 
+@storage.serialized
 def pcCardDataGetUserAll(pcHash):
     tmp_card_dict = {}
     if pcHash in dictPcCardData['unity']:

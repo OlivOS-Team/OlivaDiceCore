@@ -203,6 +203,10 @@ def releaseUnityMsgCount(data, botHash, flagForceWrite=False):
             gMsgCount = OlivaDiceCore.console.getConsoleSwitchByHash('userConfigCount')
     with gUserConfigLock:
         for userId, userType, platform in data:
+            key = getUserHash(userId, userType, platform)
+            # 原文件损坏处于隔离态的用户不记 lastHit，避免用空壳把管理员修复后的磁盘文件覆盖掉。
+            if key in _files.corrupt:
+                continue
             # lastHit 始终写实际收到消息的账号，不参与主从重定向。
             _editEntry(userId, userType, platform, botHash)['lastHit'] = int(time.time())
     if due or flagForceWrite:
@@ -293,6 +297,7 @@ class _UserFiles:
         self.bad = {}
         self.verified = {}
         self.clean = {}
+        self.corrupt = set()
 
     def ordered(self, files):
         if len(files) < 2:
@@ -302,28 +307,39 @@ class _UserFiles:
         return {bot: files[bot] for bot in self.order if bot in files}
 
     def read(self, key, bot, stamp):
-        if self.bad.get((key, bot)) == stamp:
+        with gUserConfigLock:
+            is_bad = self.bad.get((key, bot)) == stamp
+        if is_bad:
             raise ValueError(f'用户记录格式错误：{bot}/{key}')
         try:
             value = storage.readRecord(_path(bot, key), '用户记录', f'{bot}/{key}')
         except ValueError:
-            self.bad[key, bot] = stamp
+            with gUserConfigLock:
+                self.bad[key, bot] = stamp
             raise
-        self.bad.pop((key, bot), None)
+        with gUserConfigLock:
+            self.bad.pop((key, bot), None)
         return value
 
     def load(self, key):
         # 列目录后副本可能已消失。只在缺失时向前回退，坏文件不能悄悄切换到旧副本。
         value = None
+        failed = False
         for bot in reversed(self.sources.get(key, {})):
             stamp = self.sources[key][bot]
             try:
                 value = self.read(key, bot, stamp)
             except ValueError:
+                failed = True
                 break
             if value is not None:
-                self.verified[key, bot] = stamp
+                with gUserConfigLock:
+                    self.verified[key, bot] = stamp
                 break
+        if failed:
+            self.corrupt.add(key)
+        else:
+            self.corrupt.discard(key)
         if value is None:
             value = {}
         self.clean[key] = _fingerprint(value)
@@ -366,7 +382,10 @@ class _UserFiles:
                             if not snapshot.lastInvalid:
                                 storage.warn(f'用户记录格式错误：{bot}/{key}')
                             self.bad[key, bot] = stamp
+                            self.corrupt.add(key)
                             value = {}
+                        else:
+                            self.corrupt.discard(key)
                         records[key] = value
         if snapshot is not None:
             snapshot.finish()
@@ -452,13 +471,16 @@ def writeUserConfigDataAtomic(userConfigDataPath, data):
 def _preflight(key, bot, previous):
     path = _path(bot, key)
     stamp = storage.fileStamp(path)
-    if stamp is not None and _files.verified.get((key, bot)) != stamp:
+    with gUserConfigLock:
+        verified = _files.verified.get((key, bot)) == stamp
+    if stamp is not None and not verified:
         # 非生效副本在启动时没有解码。覆盖前也要确认它没有损坏。
         value = _files.read(key, bot, stamp)
         if value is None or storage.fileStamp(path) != stamp:
             raise OSError(f'用户记录读取期间被修改：{bot}/{key}')
         _validateRecord(value)
-        _files.verified[key, bot] = stamp
+        with gUserConfigLock:
+            _files.verified[key, bot] = stamp
     if previous != stamp:
         storage.preserveConflict(path)
     return stamp
@@ -494,11 +516,16 @@ def _writeCopies(key, record):
                 _files.index.update(key, bot, stamp, record)
 
 
-def _save(key, data):
+def _save(key, data, cleaned=None):
     with gUserConfigLock:
+        if key in _files.corrupt:
+            raise ValueError(f'用户记录原文件损坏，拒绝用空壳覆盖：{key}')
         if key not in data:
-            if key not in dictUserConfigData and key in listUserConfigDataUpdate:
-                listUserConfigDataUpdate.remove(key)
+            if key not in dictUserConfigData:
+                if cleaned is not None:
+                    cleaned.add(key)
+                elif key in listUserConfigDataUpdate:
+                    listUserConfigDataUpdate.remove(key)
             return
         # 先取 ioLock 再取快照。磁盘等待期间允许 setter 继续更新同一个对象。
         snapshot = copy.deepcopy(data[key])
@@ -508,6 +535,8 @@ def _save(key, data):
         if key in dictUserConfigData:
             if dictUserConfigData[key] != snapshot:
                 _markDirty(key)
+            elif cleaned is not None:
+                cleaned.add(key)
             elif key in listUserConfigDataUpdate:
                 listUserConfigDataUpdate.remove(key)
 
@@ -515,17 +544,22 @@ def _save(key, data):
 def _writePending(data, updateList, raiseErrors):
     with gUserConfigLock:
         pending = dict.fromkeys(updateList)
+    cleaned = set()
     error = None
     for key in pending:
         try:
-            _save(key, data)
+            _save(key, data, cleaned=cleaned)
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             with gUserConfigLock:
-                if key in dictUserConfigData:
+                if key in dictUserConfigData and key not in _files.corrupt:
                     _markDirty(key)
             storage.warn(f'用户记录保存失败，保留待写项：{key} ({type(exc).__name__})')
             if error is None:
                 error = exc
+    if cleaned:
+        with gUserConfigLock:
+            # 保持 listUserConfigDataUpdate 原列表对象与顺序契约，避免逐项 remove 的 O(N^2) 扫描。
+            listUserConfigDataUpdate[:] = [k for k in listUserConfigDataUpdate if k not in cleaned]
     # 计数触发的刷盘发生在消息分发前，不能让某个坏文件阻断其他用户的命令。
     if raiseErrors and error is not None:
         raise error
@@ -612,10 +646,18 @@ def refreshUserFiles(accounts, userHash):
                     storage.warn(f'用户记录更新失败：{bot}/{key} ({exc})')
                 return
             values[bot] = value
-        dirty = key in listUserConfigDataUpdate or (
-            _loaded(key) and _files.clean.get(key) != _fingerprint(dictUserConfigData[key])
+        was_corrupt = key in _files.corrupt
+        dirty = (not was_corrupt) and (
+            key in listUserConfigDataUpdate
+            or (_loaded(key) and _files.clean.get(key) != _fingerprint(dictUserConfigData[key]))
         )
-        if dirty:
+        if was_corrupt:
+            # 损坏文件修复后以修复后的磁盘正文为准，丢弃加载失败产生的空壳与残留待写项。
+            _files.corrupt.discard(key)
+            if key in listUserConfigDataUpdate:
+                listUserConfigDataUpdate[:] = [k for k in listUserConfigDataUpdate if k != key]
+            storage.warn(f'损坏的用户记录已修复，已从磁盘重新加载：{key}')
+        elif dirty:
             for bot, stamp in changed.items():
                 if stamp != old.get(bot):
                     storage.preserveConflict(_path(bot, key))
@@ -627,9 +669,11 @@ def refreshUserFiles(accounts, userHash):
             else:
                 _files.verified[key, bot] = stamp
             dataWatch.track(_path(bot, key), stamp)
-        if dirty or (winner == previous and winner not in changed):
+        if dirty or (not was_corrupt and winner == previous and winner not in changed):
             _files.sources[key] = files
         else:
+            if winner is not None and winner not in values:
+                values[winner] = _files.read(key, winner, files[winner])
             _publish(key, files, values.get(winner))
 
 
@@ -751,7 +795,7 @@ def commitAccountImport(changes):
                         previous = OlivaDiceCore.dataLoadCache.readFileBytes(path)
                         if previous is None or storage.fileStamp(path) != expected:
                             raise OSError(f'导入期间用户记录已变化：{bot}/{key}')
-                        value = json.loads(previous)
+                        value = json.loads(previous.decode('utf-8-sig'))
                         if not isinstance(value, dict):
                             raise ValueError(f'用户记录格式错误：{bot}/{key}')
                         _validateRecord(value)

@@ -4,14 +4,14 @@
             "main": {
                 "command": "OlivaDiceCore",
                 "opk_path": "http://api.dice.center/OlivaDiceVer/main/OlivaDiceCore.opk",
-                "svn": 1238,
-                "version": "3.5.38"
+                "svn": 1239,
+                "version": "3.5.39"
             },
             "github": {
                 "command": "OlivaDiceCore",
-                "opk_path": "https://github.com/OlivOS-Team/OlivaDiceCore/releases/download/3.5.38/OlivaDiceCore.opk",
-                "svn": 1238,
-                "version": "3.5.38"
+                "opk_path": "https://github.com/OlivOS-Team/OlivaDiceCore/releases/download/3.5.39/OlivaDiceCore.opk",
+                "svn": 1239,
+                "version": "3.5.39"
             }
         },
         "OlivaDiceJoy": {

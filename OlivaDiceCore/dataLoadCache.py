@@ -139,7 +139,7 @@ def jsonDataParseSafe(data, dataType, dataName):
     所以直接解码字节与文本模式读取得到的解析结果相同。
     """
     try:
-        return json.loads(str(data, 'utf-8')), True
+        return json.loads(data.decode('utf-8-sig')), True
     except Exception as e:
         tmp_log_str = OlivaDiceCore.msgCustomManager.formatReplySTRConst(
             OlivaDiceCore.msgCustom.dictStrConst['strInitDataError'],

@@ -123,10 +123,21 @@ def unity_save(plugin_event, Proc):
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
     dictGValue = OlivaDiceCore.msgCustom.dictGValue
     dictTValue.update(dictGValue)
-    # 先提交业务数据。保存失败时让宿主中止重载，保留监控和未刷盘记录。
-    OlivaDiceCore.userConfig.releaseUnityMsgCount([], None, True)
-    OlivaDiceCore.pcCard.flushCardWrites()
-    OlivaDiceCore.msgCustomManager.saveMsgCustom(Proc.Proc_data['bot_info_dict'])
+    # 先提交业务数据。保存失败时让宿主中止重载，保留监控和未刷盘记录；
+    # 三个持久化域彼此独立尝试刷盘，避免单个坏用户文件阻断人物卡与自定义回复落盘。
+    first_error = None
+    for flush_fn in (
+        lambda: OlivaDiceCore.userConfig.releaseUnityMsgCount([], None, True),
+        OlivaDiceCore.pcCard.flushCardWrites,
+        lambda: OlivaDiceCore.msgCustomManager.saveMsgCustom(Proc.Proc_data['bot_info_dict']),
+    ):
+        try:
+            flush_fn()
+        except Exception as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
     total_count = OlivaDiceCore.userConfig.dataUserConfigTotalCount()
     dictTValue['tInitDataCount'] = str(total_count)
     dictTValue['tInitDataType'] = '用户记录'
@@ -235,10 +246,12 @@ def unity_reply(plugin_event, Proc):
             tmp_para_str_this = tmp_reast_obj_this.CQ()
             if type(tmp_reast_obj_this) is OlivOS.messageAPI.PARA.at:
                 tmp_at_list.append(str(tmp_reast_obj_this.data['id']))
-                tmp_reast_str = tmp_reast_str.lstrip(tmp_para_str_this)
+                if tmp_reast_str.startswith(tmp_para_str_this):
+                    tmp_reast_str = tmp_reast_str[len(tmp_para_str_this):]
             elif type(tmp_reast_obj_this) is OlivOS.messageAPI.PARA.text:
                 if tmp_para_str_this.strip(' ') == '':
-                    tmp_reast_str = tmp_reast_str.lstrip(tmp_para_str_this)
+                    if tmp_reast_str.startswith(tmp_para_str_this):
+                        tmp_reast_str = tmp_reast_str[len(tmp_para_str_this):]
                 else:
                     break
             else:
@@ -1869,14 +1882,14 @@ def unity_reply(plugin_event, Proc):
                         botHash=plugin_event.bot_info.hash,
                     )
                     dictTValue['tUserName'] = tmp_userName
-                    if tmp_groupObList_list is None:
+                    if tmp_groupObList_list is None or type(tmp_groupObList_list) is not list:
                         tmp_groupObList_list = []
-                    if type(tmp_groupObList_list) is not list:
-                        tmp_groupObList_list = []
-                    if tmp_userObList_list is None:
+                    else:
+                        tmp_groupObList_list = list(tmp_groupObList_list)
+                    if tmp_userObList_list is None or type(tmp_userObList_list) is not list:
                         tmp_userObList_list = []
-                    if type(tmp_userObList_list) is not list:
-                        tmp_userObList_list = []
+                    else:
+                        tmp_userObList_list = list(tmp_userObList_list)
                     if tmp_userHash in tmp_groupObList_list:
                         flag_ob_is_enable = True
                     if flag_ob_will_enable is None:
@@ -2023,7 +2036,7 @@ def unity_reply(plugin_event, Proc):
                     )
                     dictTValue['tUserName'] = tmp_userName
                     OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_userHash)
-                    if auto_sn_enabled:
+                    if auto_sn_enabled and flag_is_from_group:
                         plugin_event.set_group_card(
                             group_id=plugin_event.data.group_id,
                             user_id=tmp_pc_id,
@@ -2323,6 +2336,12 @@ def unity_reply(plugin_event, Proc):
             pc_hash = OlivaDiceCore.pcCard.getPcHash(tmp_pc_id, tmp_pc_platform)
 
             if not tmp_reast_str_original:
+                if not flag_is_from_group or tmp_hagID is None:
+                    tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                        dictStrCustom['strForGroupOnly'], dictTValue
+                    )
+                    replyMsg(plugin_event, tmp_reply_str)
+                    return
                 current_state = OlivaDiceCore.userConfig.getUserConfigByKey(
                     userId=tmp_hagID,
                     userType='group',
@@ -2339,12 +2358,23 @@ def unity_reply(plugin_event, Proc):
                     userConfigValue=new_state,
                     botHash=plugin_event.bot_info.hash,
                 )
+                OlivaDiceCore.userConfig.writeUserConfigByUserHash(
+                    userHash=OlivaDiceCore.userConfig.getUserHash(
+                        userId=tmp_hagID, userType='group', platform=plugin_event.platform['platform']
+                    )
+                )
                 if new_state:
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strMHOn'], dictTValue)
                 else:
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strMHOff'], dictTValue)
                 replyMsg(plugin_event, tmp_reply_str)
             elif isMatchWordStart(tmp_reast_str_original, 'on'):
+                if not flag_is_from_group or tmp_hagID is None:
+                    tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                        dictStrCustom['strForGroupOnly'], dictTValue
+                    )
+                    replyMsg(plugin_event, tmp_reply_str)
+                    return
                 current_state = OlivaDiceCore.userConfig.getUserConfigByKey(
                     userId=tmp_hagID,
                     userType='group',
@@ -2365,9 +2395,20 @@ def unity_reply(plugin_event, Proc):
                         userConfigValue=True,
                         botHash=plugin_event.bot_info.hash,
                     )
+                    OlivaDiceCore.userConfig.writeUserConfigByUserHash(
+                        userHash=OlivaDiceCore.userConfig.getUserHash(
+                            userId=tmp_hagID, userType='group', platform=plugin_event.platform['platform']
+                        )
+                    )
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strMHOn'], dictTValue)
                 replyMsg(plugin_event, tmp_reply_str)
             elif isMatchWordStart(tmp_reast_str_original, 'off'):
+                if not flag_is_from_group or tmp_hagID is None:
+                    tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                        dictStrCustom['strForGroupOnly'], dictTValue
+                    )
+                    replyMsg(plugin_event, tmp_reply_str)
+                    return
                 current_state = OlivaDiceCore.userConfig.getUserConfigByKey(
                     userId=tmp_hagID,
                     userType='group',
@@ -2387,6 +2428,11 @@ def unity_reply(plugin_event, Proc):
                         userConfigKey='mythicHardeningEnable',
                         userConfigValue=False,
                         botHash=plugin_event.bot_info.hash,
+                    )
+                    OlivaDiceCore.userConfig.writeUserConfigByUserHash(
+                        userHash=OlivaDiceCore.userConfig.getUserHash(
+                            userId=tmp_hagID, userType='group', platform=plugin_event.platform['platform']
+                        )
                     )
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strMHOff'], dictTValue)
                 replyMsg(plugin_event, tmp_reply_str)
@@ -4866,7 +4912,7 @@ def unity_reply(plugin_event, Proc):
                         tmp_pc_name = None
                         return
                     elif tmp_reast_str == '':
-                        tmp_pc_name is None
+                        tmp_pc_name = None
                         tmp_reast_str = tmp_reast_str_bak
                     elif tmp_pc_name == '':
                         tmp_pc_name = None
@@ -5707,68 +5753,77 @@ def unity_reply(plugin_event, Proc):
                     userId=tmp_hagID, userType='group', platform=tmp_pc_platform
                 )
                 deleted_names = []
+                tmp_groupInitParaList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                    userId=tmp_hagID,
+                    userType='group',
+                    platform=tmp_pc_platform,
+                    userConfigKey='groupInitParaList',
+                    botHash=bot_hash,
+                )
+                tmp_groupInitParaList_list = (
+                    dict(tmp_groupInitParaList_list) if isinstance(tmp_groupInitParaList_list, dict) else {}
+                )
+                tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                    userId=tmp_hagID,
+                    userType='group',
+                    platform=tmp_pc_platform,
+                    userConfigKey='groupInitList',
+                    botHash=bot_hash,
+                )
+                tmp_groupInitList_list = (
+                    dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
+                )
+                tmp_groupInitUserList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                    userId=tmp_hagID,
+                    userType='group',
+                    platform=tmp_pc_platform,
+                    userConfigKey='groupInitUserList',
+                    botHash=bot_hash,
+                )
+                tmp_groupInitUserList_list = (
+                    dict(tmp_groupInitUserList_list) if isinstance(tmp_groupInitUserList_list, dict) else {}
+                )
+                para_changed = False
+                init_changed = False
+                user_changed = False
                 for tmp_name in tmp_name_list:
-                    # groupInitParaList
-                    tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                    if tmp_name in tmp_groupInitParaList_list:
+                        tmp_groupInitParaList_list.pop(tmp_name)
+                        para_changed = True
+                    if tmp_name in tmp_groupInitList_list:
+                        tmp_groupInitList_list.pop(tmp_name)
+                        init_changed = True
+                        deleted_names.append(tmp_name)
+                    if tmp_name in tmp_groupInitUserList_list:
+                        tmp_groupInitUserList_list.pop(tmp_name)
+                        user_changed = True
+                if para_changed:
+                    OlivaDiceCore.userConfig.setUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitParaList',
+                        userConfigValue=tmp_groupInitParaList_list,
                         botHash=bot_hash,
                     )
-                    if tmp_groupInitList_list is None:
-                        tmp_groupInitList_list = {}
-                    if tmp_name in tmp_groupInitList_list:
-                        tmp_groupInitList_list.pop(tmp_name)
-                        OlivaDiceCore.userConfig.setUserConfigByKey(
-                            userId=tmp_hagID,
-                            userType='group',
-                            platform=tmp_pc_platform,
-                            userConfigKey='groupInitParaList',
-                            userConfigValue=tmp_groupInitList_list,
-                            botHash=bot_hash,
-                        )
-                    # groupInitList
-                    tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                if init_changed:
+                    OlivaDiceCore.userConfig.setUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitList',
+                        userConfigValue=tmp_groupInitList_list,
                         botHash=bot_hash,
                     )
-                    if tmp_groupInitList_list is None:
-                        tmp_groupInitList_list = {}
-                    if tmp_name in tmp_groupInitList_list:
-                        tmp_groupInitList_list.pop(tmp_name)
-                        OlivaDiceCore.userConfig.setUserConfigByKey(
-                            userId=tmp_hagID,
-                            userType='group',
-                            platform=tmp_pc_platform,
-                            userConfigKey='groupInitList',
-                            userConfigValue=tmp_groupInitList_list,
-                            botHash=bot_hash,
-                        )
-                        deleted_names.append(tmp_name)
-                    # groupInitUserList
-                    tmp_groupInitUserList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+                if user_changed:
+                    OlivaDiceCore.userConfig.setUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitUserList',
+                        userConfigValue=tmp_groupInitUserList_list,
                         botHash=bot_hash,
                     )
-                    if tmp_groupInitUserList_list is None:
-                        tmp_groupInitUserList_list = {}
-                    if tmp_name in tmp_groupInitUserList_list:
-                        tmp_groupInitUserList_list.pop(tmp_name)
-                        OlivaDiceCore.userConfig.setUserConfigByKey(
-                            userId=tmp_hagID,
-                            userType='group',
-                            platform=tmp_pc_platform,
-                            userConfigKey='groupInitUserList',
-                            userConfigValue=tmp_groupInitUserList_list,
-                            botHash=bot_hash,
-                        )
 
                 OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
 
@@ -5801,10 +5856,12 @@ def unity_reply(plugin_event, Proc):
                     userConfigKey='groupInitList',
                     botHash=bot_hash,
                 )
-                if tmp_groupInitList_list is None:
-                    tmp_groupInitList_list = {}
-                if tmp_groupInitParaList_list is None:
-                    tmp_groupInitParaList_list = {}
+                tmp_groupInitList_list = (
+                    dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
+                )
+                tmp_groupInitParaList_list = (
+                    dict(tmp_groupInitParaList_list) if isinstance(tmp_groupInitParaList_list, dict) else {}
+                )
                 for tmp_groupInitParaList_list_this in tmp_groupInitParaList_list:
                     tmp_value_final = None
                     tmp_value = tmp_groupInitParaList_list[tmp_groupInitParaList_list_this]
@@ -6147,11 +6204,13 @@ def unity_reply(plugin_event, Proc):
                     flag_hide_roll = True
                     tmp_reast_str = getMatchWordStartRight(tmp_reast_str, 'h')
             if len(tmp_reast_str) > 2:
-                tmp_reast_str_list_1 = tmp_reast_str.split('#')
+                tmp_reast_str_list_1 = tmp_reast_str.split('#', 1)
                 if len(tmp_reast_str_list_1) > 1:
                     if tmp_reast_str_list_1[0].isdecimal():
                         roll_times_count = int(tmp_reast_str_list_1[0])
-                        if roll_times_count > 10:
+                        if roll_times_count < 1:
+                            roll_times_count = 1
+                        elif roll_times_count > 10:
                             roll_times_count = 10
                         tmp_reast_str = tmp_reast_str_list_1[1]
             # 处理奖励/惩罚骰（b/p）
@@ -6986,11 +7045,13 @@ def unity_reply(plugin_event, Proc):
                     tmp_reast_str = getMatchWordStartRight(tmp_reast_str, 'h')
             tmp_reast_str = skipSpaceStart(tmp_reast_str)
             if len(tmp_reast_str) > 2:
-                tmp_reast_str_list_1 = tmp_reast_str.split('#')
+                tmp_reast_str_list_1 = tmp_reast_str.split('#', 1)
                 if len(tmp_reast_str_list_1) > 1:
                     if tmp_reast_str_list_1[0].isdecimal():
                         roll_times_count = int(tmp_reast_str_list_1[0])
-                        if roll_times_count > 10:
+                        if roll_times_count < 1:
+                            roll_times_count = 1
+                        elif roll_times_count > 10:
                             roll_times_count = 10
                         tmp_reast_str = tmp_reast_str_list_1[1]
             tmp_rd_para_str = None
@@ -7290,7 +7351,7 @@ def unity_reply(plugin_event, Proc):
                         tmp_resInt_str = str(rd_para.resInt)
                         if tmp_resDetail_str is None:
                             tmp_resDetail_str = ''
-                        if tmp_resDetail_str is str(tmp_resInt_str):
+                        if tmp_resDetail_str == str(tmp_resInt_str):
                             tmp_resDetail_str = ''
                         if rd_para_str_new is None:
                             rd_para_str_new = tmp_rd_para_str_show
@@ -7356,7 +7417,9 @@ def unity_reply(plugin_event, Proc):
                     'multiRollDetail', plugin_event.bot_info.hash
                 )
                 for i in range(roll_times_count):
-                    rd_para = OlivaDiceCore.onedice.RD(rd_para_str, tmp_template_customDefault)
+                    rd_para = OlivaDiceCore.onedice.RD(
+                        rd_para_str, tmp_template_customDefault, valueTable=skill_valueTable
+                    )
                     rd_para.ruleMode = tmp_ruleMode
                     rd_para.roll()
                     if rd_para.resError is None:
@@ -7384,7 +7447,7 @@ def unity_reply(plugin_event, Proc):
                             tmp_resInt_str = str(rd_para.resInt)
                             if tmp_resDetail_str is None:
                                 tmp_resDetail_str = ''
-                            if tmp_resDetail_str is str(tmp_resInt_str):
+                            if tmp_resDetail_str == str(tmp_resInt_str):
                                 tmp_resDetail_str = ''
                             if rd_para_str_new is None:
                                 rd_para_str_new = tmp_rd_para_str_show
@@ -8558,32 +8621,36 @@ def getExpression(
 
                 tmp_output_str_1 = tmp_display_str
                 if flagDynamic is True:
-                    # 动态解析时仍使用原始格式
+                    # 动态解析时仍使用原始格式；限制展开轮次和总长度，防止循环/翻倍映射引发 OOM
+                    _max_expr_len = 4096
                     tmp_parse_str = tmp_output_str_reg
-                    for i in range(100):
+                    for i in range(32):
                         tmp_parse_str_old = tmp_parse_str
                         for value_this in valueTable:
-                            if '{%s}' % value_this in tmp_parse_str:
+                            token = '{%s}' % value_this
+                            if token in tmp_parse_str:
                                 raw_value = valueTable[value_this]
                                 value_str = str(raw_value)
                                 # 负数加括号
                                 if isinstance(raw_value, int) and raw_value < 0:
                                     value_str = f'({value_str})'
-                                tmp_parse_str = tmp_parse_str.replace(
-                                    '{%s}' % value_this,
-                                    '(%s)'
-                                    % getExpression(
-                                        data=value_str,
-                                        reverse=reverse,
-                                        valueTable=valueTable,
-                                        pcCardRule=pcCardRule,
-                                        flagDynamic=False,
-                                    )[0],
-                                )
+                                expanded_val = '(%s)' % getExpression(
+                                    data=value_str,
+                                    reverse=reverse,
+                                    valueTable=valueTable,
+                                    pcCardRule=pcCardRule,
+                                    flagDynamic=False,
+                                )[0]
+                                if len(tmp_parse_str) + len(expanded_val) * tmp_parse_str.count(token) > _max_expr_len:
+                                    tmp_parse_str = tmp_parse_str_old
+                                    break
+                                tmp_parse_str = tmp_parse_str.replace(token, expanded_val)
                         tmp_parse_str = OlivaDiceCore.skillCheck.getSpecialSkillReplace(
                             tmp_parse_str, pcCardRule, valueTable
                         )
-                        if tmp_parse_str_old == tmp_parse_str:
+                        if tmp_parse_str_old == tmp_parse_str or len(tmp_parse_str) > _max_expr_len:
+                            if len(tmp_parse_str) > _max_expr_len:
+                                tmp_parse_str = tmp_parse_str[:_max_expr_len]
                             break
                     tmp_output_str_1 = tmp_parse_str
                 elif flagDynamic is False:

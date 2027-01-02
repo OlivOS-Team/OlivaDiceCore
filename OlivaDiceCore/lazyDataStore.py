@@ -121,10 +121,10 @@ def readRecord(path, dataType, dataName):
     if raw is None:
         return None
     try:
-        data = json.loads(raw)
+        data = json.loads(raw.decode('utf-8-sig'))
         if not isinstance(data, dict):
             raise ValueError('根节点必须为对象')
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         warn(f'[{dataType}]读取失败：{dataName} ({type(exc).__name__})')
         raise ValueError(f'{dataType}格式错误：{dataName}') from exc
     return data

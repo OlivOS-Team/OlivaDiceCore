@@ -29,36 +29,35 @@ def unity_heartbeat(plugin_event, Proc):
     tmp_master_list = []
     flag_need_pulse = False
     if plugin_event.bot_info.hash in OlivaDiceCore.console.dictConsoleSwitch:
-        if 'pulseInterval' in OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]:
-            tmp_pulse_interval = (  # NOQA: F841
-                OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]['pulseInterval']
-            )
-        if 'pulseUrlList' in OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]:
-            tmp_pulse_url_list = OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]['pulseUrlList']
-        if 'masterList' in OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]:
-            tmp_master_list = OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]['masterList']
+        switch = OlivaDiceCore.console.dictConsoleSwitch[plugin_event.bot_info.hash]
+        if 'pulseInterval' in switch and isinstance(switch['pulseInterval'], int) and switch['pulseInterval'] > 0:
+            tmp_pulse_interval = switch['pulseInterval']
+        if 'pulseUrlList' in switch:
+            tmp_pulse_url_list = switch['pulseUrlList']
+        if 'masterList' in switch:
+            tmp_master_list = switch['masterList']
     if plugin_event.bot_info.hash in dictPulseTs:
-        if tmp_ts - dictPulseTs[plugin_event.bot_info.hash] > 300:
+        if tmp_ts - dictPulseTs[plugin_event.bot_info.hash] >= tmp_pulse_interval:
             dictPulseTs[plugin_event.bot_info.hash] = tmp_ts
             flag_need_pulse = True
     else:
         dictPulseTs[plugin_event.bot_info.hash] = tmp_ts
         flag_need_pulse = True
     if flag_need_pulse:
+        tmp_nickname = None
+        tmp_user_id = plugin_event.bot_info.id
+        tmp_master = ''
         try:
-            tmp_res = plugin_event.get_login_info()
-            tmp_nickname = None
-            tmp_user_id = plugin_event.bot_info.id
-            tmp_master = ''
             tmp_master_list_1 = []
-            if tmp_res['active'] is True:
-                tmp_nickname = tmp_res['data']['name']
-                OlivaDiceCore.msgCustom.dictStrCustomDict[plugin_event.bot_info.hash]['strBotName'] = tmp_res['data'][
-                    'name'
-                ]
             for tmp_master_list_this in tmp_master_list:
                 tmp_master_list_1.append(str(tmp_master_list_this[0]))
             tmp_master = ','.join(tmp_master_list_1)
+            tmp_res = plugin_event.get_login_info()
+            if isinstance(tmp_res, dict) and tmp_res.get('active') is True:
+                tmp_nickname = tmp_res['data']['name']
+                OlivaDiceCore.msgCustomManager.setRuntimeDefaultByBotHash(
+                    plugin_event.bot_info.hash, 'strBotName', tmp_nickname
+                )
         except Exception:
             pass
         try:
@@ -71,12 +70,13 @@ def unity_heartbeat(plugin_event, Proc):
                     masterid=tmp_master,
                     platform=plugin_event.platform['platform'],
                     url=tmp_pulse_url_list_this[0],
+                    interval=tmp_pulse_interval + 30,
                 )
         except Exception:
             pass
 
 
-def do_pulse(user_id, name, token, time_ts, masterid='0', platform='default', url=None):
+def do_pulse(user_id, name, token, time_ts, masterid='0', platform='default', url=None, interval=330):
     tmp_payload_dict = {
         'token': token,
         'user_id': user_id,
@@ -84,7 +84,7 @@ def do_pulse(user_id, name, token, time_ts, masterid='0', platform='default', ur
         'version': OlivaDiceCore.data.bot_info_basic_short,
         'name': name,
         'masterid': masterid,
-        'interval': 330,
+        'interval': interval,
         'isGlobalon': 1,
         'isPublic': 1,
         'isVisible': 1,
@@ -97,4 +97,4 @@ def do_pulse(user_id, name, token, time_ts, masterid='0', platform='default', ur
         'User-Agent': OlivaDiceCore.data.bot_version_short_header,
     }
     if send_url is not None:
-        msg_res = req.request('POST', send_url, headers=headers, data=payload)  # NOQA: F841
+        msg_res = req.request('POST', send_url, headers=headers, data=payload, timeout=(5, 10))  # NOQA: F841

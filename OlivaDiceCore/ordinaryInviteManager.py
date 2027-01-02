@@ -17,21 +17,24 @@ _  / / /_  /  __  / __ | / /__  /| |_  / / /__  / _  /    __  __/
 import OlivOS
 import OlivaDiceCore
 import hashlib
+import threading
 import time
 
 
 group_member_increase_dedup_window = 3
 dictGroupMemberIncreaseDedup = {}
+_dedupLock = threading.Lock()
 
 
 def checkGroupMemberIncreaseDedup(bot_hash, group_key, user_key):
     now_time = time.monotonic()
     dedup_key = '%s|%s|%s' % (str(bot_hash), str(group_key), str(user_key))
-    last_time = dictGroupMemberIncreaseDedup.get(dedup_key)
-    dictGroupMemberIncreaseDedup[dedup_key] = now_time
-    for dedup_key_this in list(dictGroupMemberIncreaseDedup):
-        if now_time - dictGroupMemberIncreaseDedup[dedup_key_this] > group_member_increase_dedup_window:
-            del dictGroupMemberIncreaseDedup[dedup_key_this]
+    with _dedupLock:
+        last_time = dictGroupMemberIncreaseDedup.get(dedup_key)
+        dictGroupMemberIncreaseDedup[dedup_key] = now_time
+        for dedup_key_this in list(dictGroupMemberIncreaseDedup):
+            if now_time - dictGroupMemberIncreaseDedup[dedup_key_this] > group_member_increase_dedup_window:
+                del dictGroupMemberIncreaseDedup[dedup_key_this]
     return last_time is not None and now_time - last_time < group_member_increase_dedup_window
 
 
@@ -45,7 +48,9 @@ def unity_group_invite_request(plugin_event, Proc):
         tmp_data = plugin_event.set_group_add_request(plugin_event.data.flag, 'invite', True, '')  # NOQA: F841
 
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
-    dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict[plugin_event.bot_info.hash]
+    dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict.get(
+        plugin_event.bot_info.hash, OlivaDiceCore.msgCustom.dictStrCustom
+    )
     dictGValue = OlivaDiceCore.msgCustom.dictGValue
     dictTValue.update(dictGValue)
     for bot_hash_this in [plugin_event.bot_info.hash]:
@@ -58,7 +63,9 @@ def unity_group_invite_request(plugin_event, Proc):
                         if type(noticeGroupList_this) is list and len(noticeGroupList_this) == 2:
                             dictTValue['tGroupId'] = str(plugin_event.data.group_id)
                             dictTValue['tInvaterId'] = str(plugin_event.data.user_id)
-                            dictTValue['tComment'] = plugin_event.data.comment
+                            dictTValue['tComment'] = (
+                                '' if plugin_event.data.comment is None else str(plugin_event.data.comment)
+                            )
                             if flag_enable == 0:
                                 dictTValue['tAcceptCommand'] = '.master accept %s' % (str(plugin_event.data.flag),)
                                 dictTValue['tResult'] = OlivaDiceCore.msgCustomManager.formatReplySTR(
@@ -77,18 +84,17 @@ def unity_group_invite_request(plugin_event, Proc):
 
 
 def unity_friend_add_request(plugin_event, Proc):
-    flag_enable_default = 1
-    flag_enable = 1
-    flag_enable = OlivaDiceCore.console.getConsoleSwitchByHash('autoAcceptFriendAdd', 'unity')
     flag_enable = OlivaDiceCore.console.getConsoleSwitchByHash('autoAcceptFriendAdd', plugin_event.bot_info.hash)
     if flag_enable is None:
-        flag_enable = flag_enable_default
+        flag_enable = 1
 
     if flag_enable == 1:
         tmp_data = plugin_event.set_friend_add_request(plugin_event.data.flag, True, '')  # NOQA: F841
 
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
-    dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict[plugin_event.bot_info.hash]
+    dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict.get(
+        plugin_event.bot_info.hash, OlivaDiceCore.msgCustom.dictStrCustom
+    )
     dictGValue = OlivaDiceCore.msgCustom.dictGValue
     dictTValue.update(dictGValue)
     for bot_hash_this in [plugin_event.bot_info.hash]:
@@ -100,7 +106,9 @@ def unity_friend_add_request(plugin_event, Proc):
                     ]:
                         if type(noticeGroupList_this) is list and len(noticeGroupList_this) == 2:
                             dictTValue['tUserId'] = str(plugin_event.data.user_id)
-                            dictTValue['tComment'] = plugin_event.data.comment
+                            dictTValue['tComment'] = (
+                                '' if plugin_event.data.comment is None else str(plugin_event.data.comment)
+                            )
                             if flag_enable == 0:
                                 dictTValue['tResult'] = OlivaDiceCore.msgCustomManager.formatReplySTR(
                                     dictStrCustom['strIgnore'], dictTValue
@@ -173,7 +181,9 @@ def unity_group_member_increase(plugin_event, Proc):
             OlivaDiceCore.userConfig.releaseUnityMsgCount(tmp_list_hit, plugin_event.bot_info.hash)
         # 发送入群欢迎消息
         dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
-        dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict[plugin_event.bot_info.hash]
+        dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustomDict.get(
+            plugin_event.bot_info.hash, OlivaDiceCore.msgCustom.dictStrCustom
+        )
         dictGValue = OlivaDiceCore.msgCustom.dictGValue
         dictTValue.update(dictGValue)
         hello_msg = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strHello'], dictTValue)

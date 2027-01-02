@@ -44,6 +44,8 @@ class DFA(object):
 
     def loadl(self, textList: list):
         for textThis in textList:
+            if not isinstance(textThis, str) or textThis == '':
+                continue
             res_this = self.data
             for textThis_i in textThis:
                 child = res_this.get(textThis_i)
@@ -68,36 +70,66 @@ class DFA(object):
         DFAData = self.data
         matchData = ''
         for i in range(offset, len(rawData)):
-            flagIsBreak = False
+            ch = rawData[i]
+            child = DFAData.get(ch)
+            if child is None or ch in ('_is_end', '_is_break'):
+                break
+            matchData += ch
+            DFAData = child
             if DFAData.get('_is_break') is True:
-                flagIsBreak = True
                 res.append(matchData)
             if DFAData.get('_is_end') is True:
-                if not flagIsBreak:
-                    res.append(matchData)
-                break
-            if rawData[i] in DFAData:
-                matchData += rawData[i]
-                DFAData = DFAData[rawData[i]]
-            else:
                 break
         return res
 
     def find(self, rawData: str, mode=maxMatchType):
         res = []
-        rawDataNew = rawData + '\0'
-        for i in range(len(rawDataNew)):
-            res_this = self._findByOffset(rawDataNew, i)
+        seen = set()
+        for i in range(len(rawData)):
+            res_this = self._findByOffset(rawData, i)
             for res_this_this in res_this:
-                if res_this_this not in res and len(res_this_this) > 0:
+                if res_this_this and res_this_this not in seen:
+                    seen.add(res_this_this)
                     res.append(res_this_this)
         flagReverse = mode == maxMatchType
         res.sort(key=lambda x: len(x), reverse=flagReverse)
         return res
 
     def doReplace(self, inData: str, replaceMark: str = '*', mode=maxMatchType):
-        res = inData
-        matchList = self.find(inData, mode)
-        for matchList_this in matchList:
-            res = res.replace(matchList_this, replaceMark * len(matchList_this))
-        return res
+        if not inData or not self.data or self.data.get('_is_end') is True:
+            return inData
+        spans = []
+        data_len = len(inData)
+        i = 0
+        while i < data_len:
+            node = self.data
+            matched_end = -1
+            for j in range(i, data_len):
+                ch = inData[j]
+                child = node.get(ch)
+                if child is None or ch in ('_is_end', '_is_break'):
+                    break
+                node = child
+                if node.get('_is_break') is True:
+                    matched_end = j + 1
+                    if mode == minMatchType:
+                        break
+                if node.get('_is_end') is True:
+                    break
+            if matched_end != -1:
+                spans.append((i, matched_end))
+                i = matched_end
+            else:
+                i += 1
+        if not spans:
+            return inData
+        parts = []
+        cursor = 0
+        for start, end in spans:
+            if start > cursor:
+                parts.append(inData[cursor:start])
+            parts.append(replaceMark * (end - start))
+            cursor = end
+        if cursor < data_len:
+            parts.append(inData[cursor:])
+        return ''.join(parts)

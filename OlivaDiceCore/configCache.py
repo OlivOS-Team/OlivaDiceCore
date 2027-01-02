@@ -143,7 +143,10 @@ class _ConfigFile:
                 self.warning = None
                 return
             record = json.loads(
-                raw, object_pairs_hook=_uniqueObject, parse_float=_finiteNumber, parse_constant=_finiteNumber
+                raw.decode('utf-8-sig'),
+                object_pairs_hook=_uniqueObject,
+                parse_float=_finiteNumber,
+                parse_constant=_finiteNumber,
             )
             if not isinstance(record, dict):
                 raise ValueError('根节点必须为对象')

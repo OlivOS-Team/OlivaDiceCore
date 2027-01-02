@@ -134,6 +134,18 @@ def reloadMsgCustomByBotHash(botHash):
         return OlivaDiceCore.msgCustom.dictStrCustomDict[botHash].copy()
 
 
+def setRuntimeDefaultByBotHash(botHash, key, value):
+    """更新账号运行时默认值（如心跳同步的 strBotName），不覆盖用户的自定义回复配置。"""
+    if not isinstance(key, str) or not isinstance(value, str):
+        return
+    with resourceCache.ioLock:
+        _runtime.setdefault(botHash, {})[key] = value
+        custom = OlivaDiceCore.msgCustom
+        updates = custom.dictStrCustomUpdateDict.get(botHash, {})
+        if botHash in custom.dictStrCustomDict and key not in updates:
+            custom.dictStrCustomDict[botHash][key] = value
+
+
 def setMsgCustomByBotHash(botHash, key, value):
     with resourceCache.ioLock:
         updates = OlivaDiceCore.msgCustom.dictStrCustomUpdateDict.get(botHash, {}).copy()
@@ -235,8 +247,14 @@ def formatReplySTRReplace(data: str, valDict: dict, flagPure: bool = False):
         elif flagType == 'key':
             if i == '}':
                 flag_hit = False
-                # 变量表替换
-                if not flag_hit and reg_key in valDict and type(valDict[reg_key] is str):
+                # 变量表替换（拒绝内部 v* 键及容器/对象，避免泄漏 vValDict / vPluginEvent）
+                if (
+                    not flag_hit
+                    and reg_key in valDict
+                    and not reg_key.startswith('v')
+                    and isinstance(valDict[reg_key], (str, int, float))
+                    and not isinstance(valDict[reg_key], bool)
+                ):
                     reg_res += str(valDict[reg_key])
                     flag_hit = True
                 # 牌堆抽取

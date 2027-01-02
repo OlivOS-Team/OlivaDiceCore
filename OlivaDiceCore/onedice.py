@@ -16,7 +16,6 @@ r"""
 
 from enum import Enum
 import random
-import traceback
 
 pypi_version = '1.0.7'
 
@@ -334,6 +333,10 @@ class calOperationNode(calNode):
 
 
 class RD(object):
+    _MAX_EVAL_BUDGET = 2000
+    _MAX_CHILD_DEPTH = 32
+    _MAX_CALC_DEPTH = 256
+
     def __init__(self, initData, customDefault=None, valueTable=None, ruleMode='default'):
         self.originDataRaw = initData
         self.originData = initData.lower()
@@ -354,15 +357,26 @@ class RD(object):
         self.valueTable = {} if valueTable is None else valueTable
         self.ruleMode = ruleMode
         self.__rollBudget = [100000]
+        self.__evalBudget = [self._MAX_EVAL_BUDGET]
+        self.__childDepth = 0
         self.__budgetIsChild = False
         self.__randomSource = None
 
     def __newChild(self, expression):
         child = RD(expression, customDefault=self.customDefault, valueTable=self.valueTable, ruleMode=self.ruleMode)
         child.__rollBudget = self.__rollBudget
+        child.__evalBudget = self.__evalBudget
+        child.__childDepth = self.__childDepth + 1
         child.__budgetIsChild = True
         child.__randomSource = self.__randomSource or self.random
         return child
+
+    def __reserveEval(self, count=1):
+        if count > self.__evalBudget[0]:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
+            return False
+        self.__evalBudget[0] -= count
+        return True
 
     def __reserveRolls(self, count):
         if count > self.__rollBudget[0]:
@@ -379,27 +393,35 @@ class RD(object):
     def roll(self):
         if not self.__budgetIsChild:
             self.__rollBudget[0] = 100000
+            self.__evalBudget[0] = self._MAX_EVAL_BUDGET
+        if self.__childDepth > self._MAX_CHILD_DEPTH or not self.__reserveEval(1):
+            if self.resError is None:
+                self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
+            return
         try:
             if type(self.valueTable) is dict:
                 self.__replace()
+        except RecursionError:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
         except Exception:
-            traceback.print_exc()
             if self.resError is None:
                 self.resError = self.resErrorType.UNKNOWN_REPLACE_FATAL
         if self.resError is not None:
             return
         try:
             self.__getCalTree()
+        except RecursionError:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
         except Exception:
-            traceback.print_exc()
             if self.resError is None:
                 self.resError = self.resErrorType.UNKNOWN_GENERATE_FATAL
         if self.resError is not None:
             return
         try:
             resRecursiveObj = self.__calculate()
+        except RecursionError:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
         except Exception:
-            traceback.print_exc()
             if self.resError is None:
                 self.resError = self.resErrorType.UNKNOWN_COMPLETE_FATAL
         if self.resError is not None:
@@ -416,8 +438,9 @@ class RD(object):
             if not self.resMetaTupleEnable:
                 self.resMetaTupleEnable = self.check_metaTuple(resRecursiveObj.resMetaTuple)
             self.resMetaTuple = self.get_from_metaTuple(resRecursiveObj.resMetaTuple)
+        except RecursionError:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
         except Exception:
-            traceback.print_exc()
             if self.resError is None:
                 self.resError = self.resErrorType.UNKNOWN_COMPLETE_FATAL
         return
@@ -754,6 +777,9 @@ class RD(object):
                             )
                         )
                         count_child_para += 1
+                        if count_child_para > self._MAX_CHILD_DEPTH:
+                            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
+                            break
                         flag_old_number = False
                         flag_left_as_number = False
                         tmp_offset = 1
@@ -806,8 +832,11 @@ class RD(object):
     该方法实现基于语法树完成递归计算
     """
 
-    def __calculate(self, rootPriority=0, forkSideRight=True, rootData=None):
+    def __calculate(self, rootPriority=0, forkSideRight=True, rootData=None, _depth=0):
         resNoneTemplate = self.resRecursive()
+        if _depth > self._MAX_CALC_DEPTH:
+            self.resError = self.resErrorType.RESOURCE_LIMIT_EXCEEDED
+            return resNoneTemplate
         if self.calTree.size() <= 0:
             self.resError = self.resErrorType.NODE_STACK_EMPTY
             return resNoneTemplate
@@ -861,10 +890,10 @@ class RD(object):
                 if tmp_node_this.data == 'lp' and not self.calTree.peek().isTuple():
                     self.resError = self.resErrorType.NODE_RIGHT_VAL_INVALID
                     return resNoneTemplate
-                tmp_main_val_right_obj = self.__calculate(tmp_priority_this, True, tmp_node_this.data)
+                tmp_main_val_right_obj = self.__calculate(tmp_priority_this, True, tmp_node_this.data, _depth + 1)
                 if self.resError is not None:
                     return resNoneTemplate
-                tmp_main_val_left_obj = self.__calculate(tmp_priority_this, False, tmp_node_this.data)
+                tmp_main_val_left_obj = self.__calculate(tmp_priority_this, False, tmp_node_this.data, _depth + 1)
                 if self.resError is not None:
                     return resNoneTemplate
                 tmp_main_val_right = [tmp_main_val_right_obj.resInt, tmp_main_val_right_obj.resDetail]
@@ -901,8 +930,8 @@ class RD(object):
                         )
                 elif tmp_node_this.data == '&':
                     tmp_node_this_output = tmp_main_val_left[0] & tmp_main_val_right[0]
-                    tmp_node_this_output_Min = str(tmp_node_this_output)
-                    tmp_node_this_output_Max = str(tmp_node_this_output)
+                    tmp_node_this_output_Min = tmp_node_this_output
+                    tmp_node_this_output_Max = tmp_node_this_output
                     tmp_node_this_output_str = '{%s&%s}[%s&%s](%s)' % (
                         tmp_main_val_left[1],
                         tmp_main_val_right[1],
@@ -927,8 +956,8 @@ class RD(object):
                     ]
                 elif tmp_node_this.data == '|':
                     tmp_node_this_output = tmp_main_val_left[0] | tmp_main_val_right[0]
-                    tmp_node_this_output_Min = str(tmp_node_this_output)
-                    tmp_node_this_output_Max = str(tmp_node_this_output)
+                    tmp_node_this_output_Min = tmp_node_this_output
+                    tmp_node_this_output_Max = tmp_node_this_output
                     tmp_node_this_output_str = '{%s|%s}[%s|%s](%s)' % (
                         tmp_main_val_left[1],
                         tmp_main_val_right[1],
@@ -1364,7 +1393,7 @@ class RD(object):
                             tmp_node_this_output_Min = min(
                                 int(tmp_main_val_left_obj.resIntMin / tmp_main_val_right_obj.resIntMin), 0
                             )
-                        if tmp_main_val_right_obj.resIntMin == 0:
+                        elif tmp_main_val_right_obj.resIntMin == 0:
                             if tmp_main_val_left_obj.resIntMax <= 0:
                                 tmp_node_this_output_MaxType = self.resExtremeType.INT_LIMITED
                                 tmp_node_this_output_Max = 0
@@ -1433,7 +1462,7 @@ class RD(object):
                             tmp_node_this_output_Min = min(
                                 int(tmp_main_val_left_obj.resIntMax / tmp_main_val_right_obj.resIntMax), 0
                             )
-                        if tmp_main_val_right_obj.resIntMax == 0:
+                        elif tmp_main_val_right_obj.resIntMax == 0:
                             if tmp_main_val_left_obj.resIntMax <= 0:
                                 tmp_node_this_output_MinType = self.resExtremeType.INT_LIMITED
                                 tmp_node_this_output_Min = 0
@@ -2086,7 +2115,7 @@ class RD(object):
                             tmp_node_this_output_Max = 0
                             tmp_node_this_output_MinType = self.resExtremeType.INT_LIMITED
                             tmp_node_this_output_Min = 0
-                        if tmp_main_val_right_obj.resIntMax == -1:
+                        elif tmp_main_val_right_obj.resIntMax == -1:
                             if tmp_main_val_left_obj.resIntMin > 1:
                                 tmp_node_this_output_MaxType = self.resExtremeType.INT_LIMITED
                                 tmp_node_this_output_Max = 0
@@ -2778,10 +2807,10 @@ class RD(object):
                     }
                     tmp_node_this_output_data_final = [tmp_node_this_output_data]
                 elif tmp_node_this.data == 'b':
-                    if tmp_main_val_right[0] > 10000:
+                    if tmp_main_val_right[0] <= 0 or tmp_main_val_right[0] > 10000:
                         self.resError = self.resErrorType.NODE_RIGHT_VAL_INVALID
                         return resNoneTemplate
-                    if tmp_main_val_left[0] > 10000:
+                    if tmp_main_val_left[0] <= 0 or tmp_main_val_left[0] > 10000:
                         self.resError = self.resErrorType.NODE_LEFT_VAL_INVALID
                         return resNoneTemplate
                     tmp_node_this_output_MaxType = self.resExtremeType.INT_LIMITED
@@ -2872,10 +2901,10 @@ class RD(object):
                         str(tmp_node_this_output),
                     )
                 elif tmp_node_this.data == 'p':
-                    if tmp_main_val_right[0] > 10000:
+                    if tmp_main_val_right[0] <= 0 or tmp_main_val_right[0] > 10000:
                         self.resError = self.resErrorType.NODE_RIGHT_VAL_INVALID
                         return resNoneTemplate
-                    if tmp_main_val_left[0] > 10000:
+                    if tmp_main_val_left[0] <= 0 or tmp_main_val_left[0] > 10000:
                         self.resError = self.resErrorType.NODE_LEFT_VAL_INVALID
                         return resNoneTemplate
                     tmp_node_this_output_MaxType = self.resExtremeType.INT_LIMITED

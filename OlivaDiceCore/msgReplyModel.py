@@ -22,8 +22,24 @@ import hashlib
 import re
 import copy
 import math
+import threading
 
 contextFeq = 0.1
+_contextRegLock = threading.Lock()
+_MAX_BATCH_INIT = 100
+
+
+def _contextHagKey(plugin_event):
+    if plugin_event is None or getattr(plugin_event, 'data', None) is None:
+        return None
+    func_type = getattr(plugin_event, 'plugin_info', {}).get('func_type')
+    if func_type == 'group_message':
+        host_id = getattr(plugin_event.data, 'host_id', None)
+        group_id = getattr(plugin_event.data, 'group_id', None)
+        if host_id is not None:
+            return f'group:{host_id}|{group_id}'
+        return f'group:{group_id}'
+    return 'private'
 
 
 def get_user_name(plugin_event, user_id):
@@ -326,37 +342,41 @@ def replyCONTEXT_regGet(plugin_event: OlivOS.API.Event, tmp_reast_str: str):
     tmp_bothash = plugin_event.bot_info.hash
     tmp_userID = plugin_event.data.user_id
     tmp_hash = contextRegHash([tmp_hagID, tmp_userID])
-    if (
-        (tmp_bothash in OlivaDiceCore.crossHook.dictReplyContextReg)
-        and (tmp_hash in OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash])
-        and ('block' in OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash])
-    ):
-        if ('res' in OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]) and (
-            OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['res'] is None
+    incoming_scope = _contextHagKey(plugin_event)
+    wake_event = None
+    with _contextRegLock:
+        bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.get(tmp_bothash)
+        entry = bot_reg.get(tmp_hash) if isinstance(bot_reg, dict) else None
+        if (
+            isinstance(entry, dict)
+            and 'block' in entry
+            and 'res' in entry
+            and entry['res'] is None
+            and (entry.get('scope') is None or entry.get('scope') == incoming_scope)
         ):
-            tmp_data_block = OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['block']
+            tmp_data_block = entry['block']
             if type(tmp_data_block) is bool:
-                res = OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['block']
+                res = tmp_data_block
                 flagResult = True
             elif type(tmp_data_block) is str:
                 if tmp_data_block == 'allowCommand':
-                    flag_is_command = False
-                    [tmp_reast_str_tmp, flag_is_command] = OlivaDiceCore.msgReply.msgIsCommand(
+                    [_, flag_is_command] = OlivaDiceCore.msgReply.msgIsCommand(
                         tmp_reast_str, OlivaDiceCore.crossHook.dictHookList['prefix']
                     )
                     if flag_is_command:
                         res = False
-                        OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash].pop(tmp_hash)
+                        bot_reg.pop(tmp_hash, None)
+                        wake_event = entry.get('event')
                     else:
                         res = True
                         flagResult = True
-                    time.sleep(contextFeq * 2)
                 else:
                     res = True
             if flagResult:
-                OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['res'] = tmp_reast_str
-        else:
-            res = False
+                entry['res'] = tmp_reast_str
+                wake_event = entry.get('event')
+    if wake_event is not None:
+        wake_event.set()
     return res
 
 
@@ -372,35 +392,32 @@ def contextRegHash(data: list):
 
 def replyCONTEXT_regWait(plugin_event: OlivOS.API.Event, flagBlock=True, hash: 'str|None' = None):
     res = None
-    tmp_hash = None
+    tmp_hash = hash
     tmp_bothash = plugin_event.bot_info.hash
-    tmp_block = flagBlock
-    if hash is not None:
-        tmp_hash = hash
-    if tmp_bothash not in OlivaDiceCore.crossHook.dictReplyContextReg:
-        OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash] = {}
-    OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash] = {
+    wake_event = threading.Event()
+    entry = {
         'hash': tmp_hash,
-        'block': tmp_block,
+        'block': flagBlock,
         'res': None,
+        'scope': _contextHagKey(plugin_event),
+        'event': wake_event,
     }
-    feq = contextFeq
-    count = 30 * int(1 / feq)
-    while count > 0:
-        count -= 1
-        time.sleep(feq)
-        if (
-            tmp_bothash in OlivaDiceCore.crossHook.dictReplyContextReg
-            and tmp_hash in OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash]
-        ):
-            if (
-                'res' in OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]
-                and OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['res'] is not None
-            ):
-                res = OlivaDiceCore.crossHook.dictReplyContextReg[tmp_bothash][tmp_hash]['res']
-                break
-        else:
-            break
+    with _contextRegLock:
+        bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.setdefault(tmp_bothash, {})
+        previous = bot_reg.get(tmp_hash)
+        if isinstance(previous, dict) and isinstance(previous.get('event'), threading.Event):
+            previous['event'].set()
+        bot_reg[tmp_hash] = entry
+    try:
+        wake_event.wait(timeout=30.0)
+        with _contextRegLock:
+            if entry['res'] is not None:
+                res = entry['res']
+    finally:
+        with _contextRegLock:
+            bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.get(tmp_bothash)
+            if isinstance(bot_reg, dict) and bot_reg.get(tmp_hash) is entry:
+                bot_reg.pop(tmp_hash, None)
     return res
 
 
@@ -1764,6 +1781,11 @@ def process_batch_init(
                 index //= 26
             return result
 
+    if batch_count <= 0:
+        return 0
+    if batch_count > _MAX_BATCH_INIT:
+        batch_count = _MAX_BATCH_INIT
+
     result_values = []
     added_count = 0
 
@@ -1790,7 +1812,7 @@ def process_batch_init(
             tmp_value_final = tmp_value_rd.resInt
             result_values.append(tmp_value_final)
 
-            # 保存到先攻列表
+            # 保存到先攻列表（批量循环内暂不落盘，结束后统一写盘一次）
             setUserConfigForInit(
                 tmp_hagID=tmp_hagID,
                 tmp_pc_platform=tmp_pc_platform,
@@ -1798,6 +1820,7 @@ def process_batch_init(
                 config_key='groupInitList',
                 init_name=tmp_name,
                 init_value=tmp_value_final,
+                save=False,
             )
             setUserConfigForInit(
                 tmp_hagID=tmp_hagID,
@@ -1806,6 +1829,7 @@ def process_batch_init(
                 config_key='groupInitParaList',
                 init_name=tmp_name,
                 init_value=tmp_value,
+                save=False,
             )
             setUserConfigForInit(
                 tmp_hagID=tmp_hagID,
@@ -1814,8 +1838,15 @@ def process_batch_init(
                 config_key='groupInitUserList',
                 init_name=tmp_name,
                 init_value={'userId': tmp_pc_id, 'platform': tmp_pc_platform},
+                save=False,
             )
             added_count += 1
+
+    if added_count > 0:
+        tmp_groupHash = OlivaDiceCore.userConfig.getUserHash(
+            userId=tmp_hagID, userType='group', platform=tmp_pc_platform
+        )
+        OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
 
     # 添加到结果列表 (批量显示)
     if result_values:
@@ -2002,13 +2033,12 @@ def process_single_init(
     return False
 
 
-def setUserConfigForInit(tmp_hagID, tmp_pc_platform, bot_hash, config_key, init_name, init_value):
+def setUserConfigForInit(tmp_hagID, tmp_pc_platform, bot_hash, config_key, init_name, init_value, save=True):
     tmp_groupHash = OlivaDiceCore.userConfig.getUserHash(userId=tmp_hagID, userType='group', platform=tmp_pc_platform)
     tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
         userId=tmp_hagID, userType='group', platform=tmp_pc_platform, userConfigKey=config_key, botHash=bot_hash
     )
-    if tmp_groupInitList_list is None:
-        tmp_groupInitList_list = {}
+    tmp_groupInitList_list = dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
     tmp_groupInitList_list[init_name] = init_value
     OlivaDiceCore.userConfig.setUserConfigByKey(
         userId=tmp_hagID,
@@ -2018,7 +2048,8 @@ def setUserConfigForInit(tmp_hagID, tmp_pc_platform, bot_hash, config_key, init_
         userConfigValue=tmp_groupInitList_list,
         botHash=bot_hash,
     )
-    OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
+    if save:
+        OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
 
 
 def getNoteFormat(data: str, pcHash: str, hagID):

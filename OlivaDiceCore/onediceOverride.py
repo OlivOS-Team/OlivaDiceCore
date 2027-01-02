@@ -15,6 +15,8 @@ r"""
 """
 
 import random
+import threading
+import time
 import requests as req
 import json
 
@@ -25,6 +27,12 @@ random_default_mode = 'real'
 # random_default_mode = 'real_full'
 
 rng = None
+_rngLock = threading.Lock()
+_realRetryAfter = 0.0
+_REAL_RETRY_COOLDOWN = 60.0
+_RANDOM_ORG_MIN = -1000000000
+_RANDOM_ORG_MAX = 1000000000
+_RANDOM_ORG_RANGE = _RANDOM_ORG_MAX - _RANDOM_ORG_MIN + 1
 
 dictRuleOperationPriority = {'DX3': {'dx': 7, 'DX': 7}}
 
@@ -37,84 +45,126 @@ dictRandomInt = {'default': []}
 
 
 def get_data_from_random_org(count: int = 1000, nMin: int = -1000000000, nMax: int = 1000000000):
-    res = []
     send_url = (
         'https://www.random.org/integers/'
         f'?num={count}&min={nMin}&max={nMax}&col=1&base=10&format=plain&rnd=new'
     )
     headers = {
-        'Content-Type': 'application/x-www-form-urlencoded',
         'User-Agent': OlivaDiceCore.data.bot_version_short_header,
     }
-    msg_res = req.request('POST', send_url, headers=headers, timeout=4)
-    res_text = str(msg_res.text)
-    res_text = res_text.lstrip('\n')
-    res_text = res_text.rstrip('\n')
-    res = res_text.split('\n')
+    msg_res = req.request('GET', send_url, headers=headers, timeout=4)
+    if msg_res.status_code != 200:
+        return None
+    res = [line.strip() for line in str(msg_res.text).splitlines() if line.strip()]
     if len(res) < count:
-        res = None
+        return None
     return res
 
 
 def initOnedice(bot_info_dict=None):
-    global random_default_mode
+    global random_default_mode, _realRetryAfter
     if bot_info_dict is None:
         bot_info_dict = OlivaDiceCore.data.global_Proc.Proc_data['bot_info_dict']
     # 骰子引擎全局共享；最后一个要求本地随机的账号关闭开关时才恢复真实随机。
     local = any(OlivaDiceCore.console.getConsoleSwitchByHash('randomMode', bot) == 1 for bot in bot_info_dict)
-    random_default_mode = 'default' if local else 'real'
+    with _rngLock:
+        random_default_mode = 'default' if local else 'real'
+        _realRetryAfter = 0.0
+
+
+def _parse_random_org_int(raw):
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text[0] == '-':
+        if len(text) < 2 or not text[1:].isdigit():
+            return None
+    elif not text.isdigit():
+        return None
+    val = int(text)
+    if val < _RANDOM_ORG_MIN or val > _RANDOM_ORG_MAX:
+        return None
+    return val
 
 
 class RD(OlivaDiceCore.onedice.RD):
     def random(self, nMin: int, nMax: int, mode: 'str|None' = None):
-        global random_default_mode, rng
+        global rng, _realRetryAfter
         if mode is None:
             mode = random_default_mode
         res = None
         if mode == 'real':
-            if rng is None:
+            local_rng = None
+            need_fetch = False
+            now = time.monotonic()
+            with _rngLock:
+                local_rng = rng
+                if local_rng is None and now >= _realRetryAfter:
+                    need_fetch = True
+            if need_fetch:
+                fetched_rng = None
                 try:
-                    tmp_random_int_list = get_data_from_random_org(
-                        count=32, nMin=0, nMax=255
-                    )
-                    rng = random.Random(bytes(int(x) for x in tmp_random_int_list))
+                    tmp_random_int_list = get_data_from_random_org(count=32, nMin=0, nMax=255)
+                    if tmp_random_int_list is not None:
+                        seed_bytes = bytes(int(x) for x in tmp_random_int_list[:32])
+                        fetched_rng = random.Random(seed_bytes)
                 except Exception:
-                    mode = random_default_mode = 'default'
-            if rng is not None:
-                res = rng.randint(nMin, nMax)
-        elif mode == 'real_full':
-            if len(dictRandomInt['default']) <= 0:
-                try:
-                    tmp_random_int_list = get_data_from_random_org()
-                    if (
-                        tmp_random_int_list is not None
-                        and len(tmp_random_int_list) > 0
-                    ):
-                        dictRandomInt['default'] = tmp_random_int_list
+                    fetched_rng = None
+                with _rngLock:
+                    if fetched_rng is not None:
+                        if rng is None:
+                            rng = fetched_rng
+                        local_rng = rng
+                        _realRetryAfter = 0.0
                     else:
-                        mode = random_default_mode = 'default'
-                except Exception:
-                    mode = random_default_mode = 'default'
-            if mode != 'default':
-                tmp_random_int_this = dictRandomInt['default'].pop()
-                tmp_random_int_data = None
-                if type(tmp_random_int_this) is str:
-                    if (
-                        tmp_random_int_this.isdigit()
-                        or (
-                            len(tmp_random_int_this) > 2
-                            and tmp_random_int_this[0] == '-'
-                            and tmp_random_int_this[1:].isdigit()
-                        )
-                    ):
-                        tmp_random_int_data = int((int(tmp_random_int_this) + 1000000000) % (nMax - nMin + 1)) + nMin
-                        res = tmp_random_int_data
+                        _realRetryAfter = time.monotonic() + _REAL_RETRY_COOLDOWN
+                        local_rng = rng
+            if local_rng is not None:
+                with _rngLock:
+                    res = local_rng.randint(nMin, nMax)
+        elif mode == 'real_full':
+            span = nMax - nMin + 1
+            if span <= 0:
+                span = 1
+            # 拒绝采样消除取模偏差；超出源区间范围时回退系统随机
+            if span <= _RANDOM_ORG_RANGE:
+                limit = (_RANDOM_ORG_RANGE // span) * span
+                for _ in range(16):
+                    raw_val = None
+                    need_fetch = False
+                    now = time.monotonic()
+                    with _rngLock:
+                        if dictRandomInt['default']:
+                            raw_val = dictRandomInt['default'].pop()
+                        elif now >= _realRetryAfter:
+                            need_fetch = True
+                    if need_fetch:
+                        fetched = None
+                        try:
+                            fetched = get_data_from_random_org()
+                        except Exception:
+                            fetched = None
+                        with _rngLock:
+                            if fetched:
+                                dictRandomInt['default'] = fetched
+                                _realRetryAfter = 0.0
+                                raw_val = dictRandomInt['default'].pop()
+                            else:
+                                _realRetryAfter = time.monotonic() + _REAL_RETRY_COOLDOWN
+                    if raw_val is None:
+                        break
+                    parsed = _parse_random_org_int(raw_val)
+                    if parsed is None:
+                        continue
+                    shifted = parsed - _RANDOM_ORG_MIN
+                    if shifted < limit:
+                        res = (shifted % span) + nMin
+                        break
         else:
             mode = 'default'
-        if (
-            res is None
-            or mode == 'default'
-        ):
+        if res is None or mode == 'default':
             res = random.randint(nMin, nMax)
         return res
 
@@ -367,7 +417,7 @@ def RDDataFormat_default(data: list, mode='default'):
                                             for data_this_this_0_this in data_this_this_0
                                         ]),
                                         str(data_this['result'][1][count])
-                                        if len(data_this['result'][1]) >= count
+                                        if len(data_this['result'][1]) > count
                                         else str(0),
                                     )
                                 )
@@ -421,7 +471,11 @@ def RDDataFormat_default(data: list, mode='default'):
                         else:
                             res += '{%s}' % (', '.join(tmp_data_this_list_0))
                     if checkRDdataNodeResult(data_this, 1):
-                        res += '[%s*%s+%s]' % tuple(getRDdataNodeResultListStr(data_this, 1))
+                        tmp_c_parts = getRDdataNodeResultListStr(data_this, 1)
+                        if len(tmp_c_parts) == 3:
+                            res += '[%s*%s+%s]' % tuple(tmp_c_parts)
+                        else:
+                            res += '[%s]' % '+'.join(tmp_c_parts)
                     if checkRDdataNodeResult(data_this, 2):
                         res += '(%s)' % (', '.join(getRDdataNodeResultListStr(data_this, 2)))
                 elif checkRDdataNodeKeyOP(data_this, 'b'):

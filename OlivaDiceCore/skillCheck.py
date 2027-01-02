@@ -163,14 +163,37 @@ def getSkillCheckByTemplate(data, template=None, ruleKey='default', difficulty_p
 def calculateThreshold(ruleNode, tmp_data):
     threshold_data = tmp_data.copy()
     skill_value = tmp_data['skill']
-    threshold = 0
     threshold_a = 0
     threshold_b = 0
-    for i in range(skill_value, 0, -1):
-        threshold_data['roll'] = i
+    if isinstance(skill_value, int) and skill_value > 0:
+        threshold_data['roll'] = skill_value
         if culRule('.node', ruleNode, threshold_data):
-            threshold_a = i
-            break
+            threshold_a = skill_value
+        elif skill_value <= 2000:
+            for i in range(skill_value - 1, 0, -1):
+                threshold_data['roll'] = i
+                if culRule('.node', ruleNode, threshold_data):
+                    threshold_a = i
+                    break
+        else:
+            # 大技能值下优先用二分定位单调检定阈值，避免 O(skill_value) 线性挂死
+            threshold_data['roll'] = 1
+            if culRule('.node', ruleNode, threshold_data):
+                lo, hi = 1, skill_value - 1
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    threshold_data['roll'] = mid
+                    if culRule('.node', ruleNode, threshold_data):
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                threshold_a = lo
+            else:
+                for i in range(100, 0, -1):
+                    threshold_data['roll'] = i
+                    if culRule('.node', ruleNode, threshold_data):
+                        threshold_a = i
+                        break
     # dnd大成功显示兼1-5大成功显示
     for i in range(20, 0, -1):
         threshold_data['roll'] = i
@@ -345,7 +368,7 @@ def getSpecialSkill(skillName: str, pcCardRule: str, pcCardData: dict):
                     elif tmp_sum <= 204:
                         res = 2
                     else:
-                        res = int((tmp_sum - 205) / 80) + 2
+                        res = (tmp_sum - 205) // 80 + 3
                 except Exception:
                     res = None
             else:
@@ -381,7 +404,7 @@ def getSpecialSkill(skillName: str, pcCardRule: str, pcCardData: dict):
                     elif tmp_sum <= 204:
                         res = '1D6'
                     else:
-                        res = '%dD6' % (int((tmp_sum - 205) / 80) + 1)
+                        res = '%dD6' % ((tmp_sum - 205) // 80 + 2)
                 except Exception:
                     res = None
             else:
