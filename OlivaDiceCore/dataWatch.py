@@ -443,15 +443,23 @@ def _collect():
 @contextmanager
 def accountImport(targetBotHash, incoming):
     """Master 负责替换/回滚目标目录。跨账号副本在其余准备完成后才提交。"""
+    global _scan, _rescan
     users = OlivaDiceCore.userConfig
     cards = OlivaDiceCore.pcCard
-    with storage.ioLock, users.gUserConfigLock:
-        cards.flushCardWrites()
-        changes = users.prepareAccountImport(targetBotHash, incoming)
-        yield
-        with OlivaDiceCore.configCache.replaceAccount(targetBotHash), \
-                OlivaDiceCore.resourceCache.replaceAccount(targetBotHash), cards.replaceHost(targetBotHash):
-            users.commitAccountImport(changes)
+    # 按全局锁序先持 _pollLock，并关闭残留 _scan 释放 Windows 上的 scandir 目录句柄。
+    with _pollLock, storage.ioLock, users.gUserConfigLock:
+        try:
+            if _scan is not None:
+                _scan.close()
+                _scan = None
+            cards.flushCardWrites()
+            changes = users.prepareAccountImport(targetBotHash, incoming)
+            yield
+            with OlivaDiceCore.configCache.replaceAccount(targetBotHash), \
+                    OlivaDiceCore.resourceCache.replaceAccount(targetBotHash), cards.replaceHost(targetBotHash):
+                users.commitAccountImport(changes)
+        finally:
+            _rescan = True
 
 
 def _refreshFile(key, copies):
@@ -521,8 +529,8 @@ def poll(scheduled=False):
     if (not scheduled and now < _nextPoll) or not _pollLock.acquire(False):
         return
     try:
-        if scheduled and _saved:
-            # 实例停机时若别的插件保存失败，宿主会取消停机并恢复本代调度。
+        if _saved:
+            # 实例停机时若别的插件保存失败，宿主会取消停机并恢复本代调度或消息回调。
             _saved = False
             _rescan = True
             _open()

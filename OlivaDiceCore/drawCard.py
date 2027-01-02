@@ -114,13 +114,48 @@ def reloadDeck():
         initDeck(proc.Proc_data['bot_info_dict'])
 
 
+_MAX_DRAW_DEPTH = 16
+_MAX_DRAW_CALLS = 200
+_MAX_DECK_WEIGHT = 10000
+_MAX_DECK_TOTAL_ITEMS = 50000
+
+
+def _isSafePathPart(name):
+    return (
+        isinstance(name, str)
+        and bool(name.strip(' .'))
+        and '..' not in name
+        and not any(ch in name for ch in '/\\:\0')
+    )
+
+
 # 根除指定牌堆
 def removeDeck(deckName: str, botHash: str):
+    if not _isSafePathPart(deckName) or not _isSafePathPart(botHash):
+        return
+    data_root = os.path.realpath(OlivaDiceCore.data.dataDirRoot)
     checkDict = {'deckclassic': ['.json', '.json5'], 'deckyaml': ['', '.yaml'], 'deckexcel': ['.xlsx', '.xls']}
     for deck_type in ['deckclassic', 'deckyaml', 'deckexcel']:
+        raw_base_dir = os.path.join(OlivaDiceCore.data.dataDirRoot, botHash, 'extend', deck_type)
+        base_dir = os.path.realpath(raw_base_dir)
+        try:
+            if os.path.commonpath([data_root, base_dir]) != data_root:
+                continue
+        except ValueError:
+            continue
         for dfix in checkDict.get(deck_type, []):
-            deck_path = os.path.join(OlivaDiceCore.data.dataDirRoot, botHash, 'extend', deck_type, deckName + dfix)
-            if os.path.exists(deck_path):
+            raw_path = os.path.join(base_dir, deckName + dfix)
+            if os.path.islink(raw_path):
+                continue
+            deck_path = os.path.realpath(raw_path)
+            try:
+                if os.path.commonpath([base_dir, deck_path]) != base_dir:
+                    continue
+                if os.path.commonpath([data_root, deck_path]) != data_root:
+                    continue
+            except ValueError:
+                continue
+            if os.path.isfile(deck_path):
                 try:
                     os.remove(deck_path)
                 except Exception:
@@ -437,7 +472,16 @@ def draw(
     flag_need_give_back: bool = True,
     mark_dict: 'dict|None' = None,
     plugin_event: 'OlivOS.API.Event|None' = None,
+    _depth: int = 0,
+    _budget: 'list|None' = None,
 ):
+    if _depth > _MAX_DRAW_DEPTH:
+        return None
+    if _budget is None:
+        _budget = [_MAX_DRAW_CALLS]
+    if _budget[0] <= 0:
+        return None
+    _budget[0] -= 1
     tmp_reply_str = None
     tmp_deck_this = []
     tmp_deck_this_len = 1
@@ -488,6 +532,8 @@ def draw(
                                 flag_need_give_back_2,
                                 tmp_mark_dict,
                                 plugin_event=plugin_event,
+                                _depth=_depth + 1,
+                                _budget=_budget,
                             )
                             if tmp_reply_str_1 is not None:
                                 tmp_reply_str += tmp_reply_str_1
@@ -526,16 +572,17 @@ def draw(
                             flag_need_roll = False
                         tmp_mark_left = -1
                         tmp_mark_right = -1
-    dictTValue = {}
-    if tmp_reply_str is not None and plugin_event is not None:
-        tmp_reply_str = OlivaDiceCore.crossHook.dictHookFunc['drawFormatHook'](tmp_reply_str, plugin_event)
-        dictTValue = dictTValueGet(plugin_event)
-    if tmp_reply_str is not None and type(tmp_reply_str) is str:
-        tmp_reply_str = reMappingDrawFormat(tmp_reply_str)
-        if dictTValue is not None:
-            tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
-                tmp_reply_str, dictTValue, flagCross=False, flagSplit=False
-            )
+    if _depth == 0:
+        dictTValue = {}
+        if tmp_reply_str is not None and plugin_event is not None:
+            tmp_reply_str = OlivaDiceCore.crossHook.dictHookFunc['drawFormatHook'](tmp_reply_str, plugin_event)
+            dictTValue = dictTValueGet(plugin_event)
+        if tmp_reply_str is not None and type(tmp_reply_str) is str:
+            tmp_reply_str = reMappingDrawFormat(tmp_reply_str)
+            if dictTValue is not None:
+                tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                    tmp_reply_str, dictTValue, flagCross=False, flagSplit=False
+                )
     return tmp_reply_str
 
 
@@ -567,18 +614,28 @@ def initCloneDeckList(src_deck):
                 if tmp_rd.resError is None:
                     if tmp_rd.resInt > 0:
                         if tmp_mark_right + 2 < len(tmp_reply_str_2):
-                            res_deck += [tmp_reply_str_2[tmp_mark_right + 2 :]] * tmp_rd.resInt
+                            remain = _MAX_DECK_TOTAL_ITEMS - len(res_deck)
+                            weight = min(tmp_rd.resInt, _MAX_DECK_WEIGHT, max(0, remain))
+                            if weight > 0:
+                                res_deck += [tmp_reply_str_2[tmp_mark_right + 2 :]] * weight
                 else:
-                    res_deck += [src_deck_this]
+                    if len(res_deck) < _MAX_DECK_TOTAL_ITEMS:
+                        res_deck += [src_deck_this]
             elif tmp_reply_str_1.isdigit():
                 if tmp_mark_right + 2 < len(tmp_reply_str_2):
-                    res_deck += [tmp_reply_str_2[tmp_mark_right + 2 :]] * int(tmp_reply_str_1)
+                    remain = _MAX_DECK_TOTAL_ITEMS - len(res_deck)
+                    weight = min(int(tmp_reply_str_1), _MAX_DECK_WEIGHT, max(0, remain))
+                    if weight > 0:
+                        res_deck += [tmp_reply_str_2[tmp_mark_right + 2 :]] * weight
                 else:
-                    res_deck += [src_deck_this]
+                    if len(res_deck) < _MAX_DECK_TOTAL_ITEMS:
+                        res_deck += [src_deck_this]
             else:
-                res_deck += [src_deck_this]
+                if len(res_deck) < _MAX_DECK_TOTAL_ITEMS:
+                    res_deck += [src_deck_this]
         else:
-            res_deck += [src_deck_this]
+            if len(res_deck) < _MAX_DECK_TOTAL_ITEMS:
+                res_deck += [src_deck_this]
     return res_deck
 
 

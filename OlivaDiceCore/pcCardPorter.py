@@ -35,6 +35,7 @@ import json
 import lzma
 import os
 import struct
+import threading
 import time
 import uuid
 import zlib
@@ -84,6 +85,7 @@ dictPortCode = {}
 
 # 跨骰码分段收集会话: pcHash -> {'transferId':..., 'total':..., 'parts':{idx:bytes}, 'expire':...}
 dictPortSession = {}
+_portCodeLock = threading.Lock()
 
 SESSION_TTL = 600
 
@@ -93,6 +95,9 @@ SESSION_TTL = 600
 # =========================================================
 
 def _w_varint(out, n):
+    n = int(n)
+    if n < 0:
+        raise ValueError('varint 不能为负数')
     while True:
         b = n & 0x7F
         n >>= 7
@@ -148,14 +153,19 @@ def _r_str(buf, pos):
 # =========================================================
 
 def armorCJK(blob):
-    bits = len(blob) * 8
-    n = int.from_bytes(blob, 'big')
-    pad = (-bits) % 14
-    n <<= pad
-    total = (bits + pad) // 14
+    acc = 0
+    bits = 0
     chars = []
-    for i in range(total - 1, -1, -1):
-        chars.append(chr(0x4E00 + ((n >> (i * 14)) & 0x3FFF)))
+    for b in blob:
+        acc = (acc << 8) | b
+        bits += 8
+        while bits >= 14:
+            bits -= 14
+            chars.append(chr(0x4E00 + ((acc >> bits) & 0x3FFF)))
+        acc &= (1 << bits) - 1
+    pad = (-bits) % 14
+    if bits > 0:
+        chars.append(chr(0x4E00 + ((acc << pad) & 0x3FFF)))
     chars.append(chr(0x3D00 + pad))
     return ''.join(chars)
 
@@ -167,17 +177,30 @@ def dearmorCJK(s):
     if pad < 0 or pad > 13:
         raise ValueError('装甲格式错误')
     body = s[:-1]
-    n = 0
-    for ch in body:
+    total_bits = len(body) * 14 - pad
+    if total_bits < 0:
+        raise ValueError('数据不完整')
+    out_len = (total_bits + 7) // 8
+    out = bytearray()
+    acc = 0
+    bits = (out_len * 8) - total_bits
+    last_idx = len(body) - 1
+    for idx, ch in enumerate(body):
         v = ord(ch) - 0x4E00
         if v < 0 or v > 0x3FFF:
             raise ValueError('装甲字符错误')
-        n = (n << 14) | v
-    bits = len(body) * 14 - pad
-    if bits < 0:
-        raise ValueError('数据不完整')
-    n >>= pad
-    return n.to_bytes((bits + 7) // 8, 'big')
+        if idx == last_idx:
+            take = 14 - pad
+            acc = (acc << take) | (v >> pad)
+            bits += take
+        else:
+            acc = (acc << 14) | v
+            bits += 14
+        while bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xFF)
+        acc &= (1 << bits) - 1
+    return bytes(out)
 
 
 def armorB64(blob):
@@ -367,7 +390,7 @@ def encodeUser(user, forceLiteral=False):
             out.append(mask)
             for i, k in enumerate(HIY_KEYS):
                 if mask & (1 << i):
-                    _w_varint(out, int(hiy[k]))
+                    _w_varint(out, max(0, int(hiy[k])))
             extra = {}
             for k, v in hiy.items():
                 if k not in HIY_KEYS and type(v) is int:
@@ -467,9 +490,11 @@ def decodeUser(buf):
         prev = -1
         for _j in range(cnt):
             d, pos = _r_varint(buf, pos)
+            if d == 0 and prev < 0:
+                raise ValueError('码表索引越界')
             prev += d
             v, pos = _r_varint(buf, pos)
-            if prev >= len(table):
+            if prev < 0 or prev >= len(table):
                 raise ValueError('码表索引越界, 请确认双方插件版本一致')
             canon[table[prev]] = _unzz(v)
         cnt, pos = _r_varint(buf, pos)
@@ -497,6 +522,8 @@ def decodeUser(buf):
             c['enhanceList'] = lst
         if flags & CF_MAPPING:
             cnt, pos = _r_varint(buf, pos)
+            if cnt > MAX_SKILLS_PER_CARD:
+                raise ValueError('映射数量超限')
             d = {}
             for _j in range(cnt):
                 k, pos = _r_str(buf, pos)
@@ -505,6 +532,8 @@ def decodeUser(buf):
             c['mappingRecord'] = d
         if flags & CF_NOTE:
             cnt, pos = _r_varint(buf, pos)
+            if cnt > MAX_SKILLS_PER_CARD:
+                raise ValueError('备忘录数量超限')
             d = {}
             for _j in range(cnt):
                 k, pos = _r_str(buf, pos)
@@ -522,6 +551,8 @@ def decodeUser(buf):
                     v, pos = _r_varint(buf, pos)
                     d[k] = v
             cnt, pos = _r_varint(buf, pos)
+            if cnt > MAX_SKILLS_PER_CARD:
+                raise ValueError('统计项数量超限')
             for _j in range(cnt):
                 k, pos = _r_str(buf, pos)
                 v, pos = _r_varint(buf, pos)
@@ -529,6 +560,8 @@ def decodeUser(buf):
             c['hiy'] = d
         if flags & CF_EXTRA:
             cnt, pos = _r_varint(buf, pos)
+            if cnt > MAX_SKILLS_PER_CARD:
+                raise ValueError('扩展项数量超限')
             d = {}
             for _j in range(cnt):
                 k, pos = _r_str(buf, pos)
@@ -542,6 +575,8 @@ def decodeUser(buf):
     r, pos = _r_varint(buf, pos)
     selection = names[r - 1] if 0 < r <= len(names) else None
     cnt, pos = _r_varint(buf, pos)
+    if cnt > MAX_SKILLS_PER_CARD:
+        raise ValueError('锁定列表超限')
     lock = {}
     for _i in range(cnt):
         if pos >= len(buf):
@@ -607,7 +642,10 @@ def unpack(blob):
     algo = flags & 3
     pos = 2
     if algo == PK_ALGO_STORE:
-        return bytes(body[pos:])
+        raw = bytes(body[pos:])
+        if len(raw) > MAX_DECOMPRESS:
+            raise ValueError('数据超限')
+        return raw
     if algo == PK_ALGO_LZMA:
         do = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=_LZMA_FILT)
         res = do.decompress(bytes(body[pos:]), MAX_DECOMPRESS)
@@ -627,6 +665,8 @@ def unpack(blob):
     res = do.decompress(bytes(body[pos:]), MAX_DECOMPRESS)
     if do.unconsumed_tail:
         raise ValueError('数据超限')
+    if not do.eof:
+        raise ValueError('数据不完整')
     return res
 
 
@@ -695,6 +735,7 @@ def dearmorCode(code):
 KNOWN_TEMPLATE_KEYS = ['template', 'checkRules', 'enhanceList', 'mappingRecord', 'noteRecord']
 
 
+@OlivaDiceCore.lazyDataStore.serialized
 def collectUserData(pcHash, cardNameList=None):
     """从 pcCard 五份存储采集用户数据, cardNameList=None 表示全部"""
     hostKey = 'unity'
@@ -772,22 +813,27 @@ def _uniqueCardName(existing, name):
 def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
     """把 user 数据写入目标 pcHash 的五份存储, 返回统计"""
     hostKey = 'unity'
-    for d in (
-        OlivaDiceCore.pcCard.dictPcCardData,
-        OlivaDiceCore.pcCard.dictPcCardSelection,
-        OlivaDiceCore.pcCard.dictPcCardTemplate,
-        OlivaDiceCore.pcCard.dictPcCardHiy,
-        OlivaDiceCore.pcCard.dictPcCardMH,
-    ):
+    stores = (
+        ('data', OlivaDiceCore.pcCard.dictPcCardData),
+        ('selection', OlivaDiceCore.pcCard.dictPcCardSelection),
+        ('template', OlivaDiceCore.pcCard.dictPcCardTemplate),
+        ('hiy', OlivaDiceCore.pcCard.dictPcCardHiy),
+        ('mh', OlivaDiceCore.pcCard.dictPcCardMH),
+    )
+    prev_state = {}
+    working = {}
+    for kind, d in stores:
         if hostKey not in d:
             d[hostKey] = {}
-        if pcHash not in d[hostKey]:
-            d[hostKey][pcHash] = {}
-    dataAll = OlivaDiceCore.pcCard.dictPcCardData[hostKey][pcHash]
-    temAll = OlivaDiceCore.pcCard.dictPcCardTemplate[hostKey][pcHash]
-    hiyAll = OlivaDiceCore.pcCard.dictPcCardHiy[hostKey][pcHash]
-    mhAll = OlivaDiceCore.pcCard.dictPcCardMH[hostKey][pcHash]
-    selAll = OlivaDiceCore.pcCard.dictPcCardSelection[hostKey][pcHash]
+        existed = pcHash in d[hostKey]
+        old_val = copy.deepcopy(d[hostKey][pcHash]) if existed else None
+        prev_state[kind] = (existed, old_val)
+        working[kind] = copy.deepcopy(old_val) if isinstance(old_val, dict) else {}
+    dataAll = working['data']
+    temAll = working['template']
+    hiyAll = working['hiy']
+    mhAll = working['mh']
+    selAll = working['selection']
     nameMap = {}
     countNew = 0
     countRename = 0
@@ -819,19 +865,24 @@ def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
             ti['noteRecord'] = dict(c['noteRecord'])
         if c.get('extra'):
             for k, v in c['extra'].items():
-                if k != '__nonIntSkills':
+                if k != '__nonIntSkills' and k not in KNOWN_TEMPLATE_KEYS:
                     ti[k] = copy.deepcopy(v)
             if '__nonIntSkills' in c['extra'] and type(c['extra']['__nonIntSkills']) is dict:
                 for k, v in c['extra']['__nonIntSkills'].items():
-                    dataAll[tmp_name][k] = v
+                    if isinstance(k, str) and isinstance(v, (str, int, float, bool)):
+                        dataAll[tmp_name][k] = v
         if ti:
             temAll[tmp_name] = ti
         elif tmp_name in temAll:
             temAll.pop(tmp_name)
         if c.get('hiy'):
             hiyAll[tmp_name] = dict(c['hiy'])
+        elif flagForce and tmp_name in hiyAll:
+            hiyAll.pop(tmp_name)
         if c.get('mh'):
             mhAll[tmp_name] = {'status': True}
+        elif flagForce and tmp_name in mhAll:
+            mhAll.pop(tmp_name)
     sel = user.get('selection')
     if sel in nameMap:
         selAll['selection'] = nameMap[sel]
@@ -849,7 +900,31 @@ def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
                     continue
                 selAll['lockList'][str(hag)] = target
                 lockApplied.append(str(hag))
-    OlivaDiceCore.pcCard.dataPcCardSave(hostKey, pcHash)
+    for kind, d in stores:
+        d[hostKey][pcHash] = working[kind]
+    committed_any = False
+    try:
+        for kind, _d in stores:
+            key = (hostKey, kind, pcHash)
+            before_base = OlivaDiceCore.pcCard._baselines.get(key)
+            OlivaDiceCore.pcCard.dataPcCardSave(hostKey, pcHash, dataTypes=(kind,))
+            if OlivaDiceCore.pcCard._baselines.get(key) != before_base:
+                committed_any = True
+    except Exception as exc:
+        if not committed_any:
+            for kind, d in stores:
+                existed, old_val = prev_state[kind]
+                if existed:
+                    d[hostKey][pcHash] = old_val
+                else:
+                    d[hostKey].pop(pcHash, None)
+                OlivaDiceCore.pcCard._pendingSave.discard((hostKey, kind, pcHash))
+        else:
+            try:
+                exc._portPartialCommitted = True
+            except Exception:
+                pass
+        raise
     return {
         'new': countNew,
         'rename': countRename,
@@ -871,7 +946,7 @@ def _getConsole(key, botHash, default):
     return res
 
 
-def cleanPortCode():
+def _cleanPortCodeLocked():
     now = time.time()
     for code in list(dictPortCode.keys()):
         expire = dictPortCode[code].get('expire')
@@ -882,22 +957,52 @@ def cleanPortCode():
             dictPortSession.pop(key, None)
 
 
+def cleanPortCode():
+    with _portCodeLock:
+        _cleanPortCodeLocked()
+
+
 def makePortCode(pcHash, botHash):
-    cleanPortCode()
     ttl = _getConsole('portCodeTTL', botHash, 86400)
-    code = uuid.uuid4().hex[:6].upper()
-    while code in dictPortCode:
+    with _portCodeLock:
+        _cleanPortCodeLocked()
         code = uuid.uuid4().hex[:6].upper()
-    dictPortCode[code] = {
-        'pcHash': pcHash,
-        'expire': (time.time() + ttl) if ttl > 0 else None,
-    }
-    return code
+        while code in dictPortCode:
+            code = uuid.uuid4().hex[:6].upper()
+        dictPortCode[code] = {
+            'pcHash': pcHash,
+            'expire': (time.time() + ttl) if ttl > 0 else None,
+        }
+        return code
 
 
 def peekPortCodeInfo(code):
-    cleanPortCode()
-    return dictPortCode.get(str(code).strip().upper())
+    key = str(code).strip().upper()
+    with _portCodeLock:
+        _cleanPortCodeLocked()
+        info = dictPortCode.get(key)
+        return dict(info) if isinstance(info, dict) else None
+
+
+def claimPortCodeInfo(code):
+    """原子校验并摘除一次性同骰引继码，防止并发重复兑换。"""
+    key = str(code).strip().upper()
+    with _portCodeLock:
+        _cleanPortCodeLocked()
+        info = dictPortCode.pop(key, None)
+        return dict(info) if isinstance(info, dict) else None
+
+
+def restorePortCodeInfo(code, info):
+    """若后续前置校验未消耗（如指向自己或目标无卡），按未过期原样归还同骰码。"""
+    if not isinstance(info, dict):
+        return
+    key = str(code).strip().upper()
+    expire = info.get('expire')
+    if expire is not None and expire < time.time():
+        return
+    with _portCodeLock:
+        dictPortCode.setdefault(key, info)
 
 
 def peekPortCode(code):
@@ -910,7 +1015,8 @@ def peekPortCode(code):
 
 def consumePortCode(code):
     """消耗一个同骰引继码(一次性, 成功使用后调用)"""
-    dictPortCode.pop(str(code).strip().upper(), None)
+    with _portCodeLock:
+        dictPortCode.pop(str(code).strip().upper(), None)
 
 
 # =========================================================
@@ -1288,21 +1394,29 @@ def _importBlob(plugin_event, dictStrCustom, dictTValue, pcHash, blob, flagForce
     part = tryParsePart(blob)
     if part is not None:
         transferId, idx, total, fragment = part
-        cleanPortCode()
-        sess = dictPortSession.get(pcHash)
-        if sess is None or sess.get('transferId') != transferId or sess.get('total') != total:
-            sess = {'transferId': transferId, 'total': total, 'parts': {}}
-            dictPortSession[pcHash] = sess
-        sess['parts'][idx] = fragment
-        sess['expire'] = time.time() + SESSION_TTL
-        missing = [str(i) for i in range(1, total + 1) if i not in sess['parts']]
-        if missing:
-            dictTValue['tPortPartIdx'] = str(len(sess['parts']))
-            dictTValue['tPortPartTotal'] = str(total)
-            dictTValue['tPortPartMissing'] = '、'.join(missing)
-            return 'part'
-        blob = b''.join(sess['parts'][i] for i in range(1, total + 1))
-        dictPortSession.pop(pcHash, None)
+        if total < 1 or total > 255 or idx < 1 or idx > total or len(fragment) > MAX_DECOMPRESS:
+            raise ValueError('分段信息无效')
+        with _portCodeLock:
+            _cleanPortCodeLocked()
+            sess = dictPortSession.get(pcHash)
+            if sess is None or sess.get('transferId') != transferId or sess.get('total') != total:
+                sess = {'transferId': transferId, 'total': total, 'parts': {}}
+                dictPortSession[pcHash] = sess
+            prev_len = len(sess['parts'].get(idx, b''))
+            cur_total = sum(len(frag) for frag in sess['parts'].values()) - prev_len + len(fragment)
+            if cur_total > MAX_DECOMPRESS:
+                dictPortSession.pop(pcHash, None)
+                raise ValueError('数据超限')
+            sess['parts'][idx] = fragment
+            sess['expire'] = time.time() + SESSION_TTL
+            missing = [str(i) for i in range(1, total + 1) if i not in sess['parts']]
+            if missing:
+                dictTValue['tPortPartIdx'] = str(len(sess['parts']))
+                dictTValue['tPortPartTotal'] = str(total)
+                dictTValue['tPortPartMissing'] = '、'.join(missing)
+                return 'part'
+            blob = b''.join(sess['parts'][i] for i in range(1, total + 1))
+            dictPortSession.pop(pcHash, None)
     payload = unpack(blob)
     user = decodeUser(payload)
     if not user['cards']:
@@ -1361,8 +1475,9 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
                     codeArg = tok
                     rest.remove(tok)
                     break
+            codeInfo = None
             if codeArg is not None:
-                codeInfo = peekPortCodeInfo(codeArg)
+                codeInfo = claimPortCodeInfo(codeArg)
                 if codeInfo is None:
                     _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeInvalid')
                     return
@@ -1373,21 +1488,26 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
                     sourcePlatform = str(codeInfo['platform'])
                 if sourcePlatform not in ['', 'None'] and sourceUserId not in ['', 'None']:
                     dictTValue['tPortTarget'] = '平台[%s] 账号[%s]' % (sourcePlatform, sourceUserId)
-            if target_pcHash != tmp_pcHash and not collectUserData(target_pcHash)['cards']:
-                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
-                return
-            if _exportUser(
-                plugin_event,
-                dictStrCustom,
-                dictTValue,
-                target_pcHash,
-                rest,
-                botHash,
-                sourcePlatform=sourcePlatform,
-                sourceUserId=sourceUserId,
-            ):
-                if codeArg is not None:
-                    consumePortCode(codeArg)
+            keep_consumed = False
+            try:
+                if target_pcHash != tmp_pcHash and not collectUserData(target_pcHash)['cards']:
+                    _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
+                    return
+                keep_consumed = bool(
+                    _exportUser(
+                        plugin_event,
+                        dictStrCustom,
+                        dictTValue,
+                        target_pcHash,
+                        rest,
+                        botHash,
+                        sourcePlatform=sourcePlatform,
+                        sourceUserId=sourceUserId,
+                    )
+                )
+            finally:
+                if codeArg is not None and not keep_consumed:
+                    restorePortCodeInfo(codeArg, codeInfo)
             return
         # 同骰码
         if not collectUserData(target_pcHash)['cards']:
@@ -1397,8 +1517,10 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
                 _reply(plugin_event, dictStrCustom, dictTValue, 'strPortNoCard')
             return
         code = makePortCode(target_pcHash, botHash)
-        dictPortCode[code]['userId'] = sourceUserId
-        dictPortCode[code]['platform'] = sourcePlatform
+        with _portCodeLock:
+            if code in dictPortCode:
+                dictPortCode[code]['userId'] = sourceUserId
+                dictPortCode[code]['platform'] = sourcePlatform
         dictTValue['tPortCode'] = code
         dictTValue['tPortCodeCMD'] = '.port pull ' + code
         dictTValue['tPortTTL'] = _ttlText(botHash)
@@ -1441,9 +1563,11 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
         if code is None and src_pcHash is None:
             _reply(plugin_event, dictStrCustom, dictTValue, 'strPortUsage')
             return
+        claimed_info = None
         if src_pcHash is None:
-            codeInfo = peekPortCodeInfo(code)
+            codeInfo = claimPortCodeInfo(code)
             if codeInfo is not None:
+                claimed_info = codeInfo
                 src_pcHash = codeInfo['pcHash']
                 flagByCode = True
                 if codeInfo.get('platform') is not None and codeInfo.get('userId') is not None:
@@ -1453,16 +1577,25 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
         if src_pcHash is None:
             _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeInvalid')
             return
-        if src_pcHash == tmp_pcHash:
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortPullSelf')
-            return
-        user = collectUserData(src_pcHash)
-        if not user['cards']:
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
-            return
-        res = writeUserData(tmp_pcHash, user, flagForce=flagForce, flagNoLock=False)
-        if flagByCode:
-            consumePortCode(code)
+        keep_consumed = False
+        try:
+            if src_pcHash == tmp_pcHash:
+                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortPullSelf')
+                return
+            user = collectUserData(src_pcHash)
+            if not user['cards']:
+                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
+                return
+            try:
+                res = writeUserData(tmp_pcHash, user, flagForce=flagForce, flagNoLock=False)
+                keep_consumed = True
+            except Exception as exc:
+                if getattr(exc, '_portPartialCommitted', False):
+                    keep_consumed = True
+                raise
+        finally:
+            if flagByCode and not keep_consumed:
+                restorePortCodeInfo(code, claimed_info)
         dictTValue['tPortCardCount'] = str(res['total'])
         dictTValue['tPortNewCount'] = str(res['new'])
         dictTValue['tPortRenameCount'] = str(res['rename'])

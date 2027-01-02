@@ -45,8 +45,10 @@ def formatUTF8WithBOM(data: bytes):
 
 
 def _readWords(path):
-    with open(path, encoding='utf-8-sig') as file:
-        return file.read().split('\n')
+    raw = OlivaDiceCore.dataLoadCache.readFileBytes(path)
+    if raw is None:
+        raise FileNotFoundError(path)
+    return raw.decode('utf-8-sig').replace('\r\n', '\n').split('\n')
 
 
 def readListFromFile(path):
@@ -370,7 +372,11 @@ def patchCensorByHash(bot_hash, patchList: list):
 
     time_start = time.perf_counter()
     if bot_hash in gCensorDFA:
-        gCensorDFA[bot_hash].loadl(patchList)
+        # 复制并构建新 DFA 后原子替换引用，避免并发读取线程遍历正在原地修改的 Trie
+        new_dfa = OlivaDiceCore.censorDFA.DFA([])
+        new_dfa.data = copy.deepcopy(gCensorDFA[bot_hash].data)
+        new_dfa.loadl(patchList)
+        gCensorDFA[bot_hash] = new_dfa
     time_end = time.perf_counter()
 
     dictTValue['tInitDataCount'] = str(len(patchList))
@@ -396,6 +402,10 @@ def releaseDir(dir_path):
 
 # 外部调用的直接接口
 def doCensorReplaceOlivOSSafe(botHash: str, msg: str):
+    censorMode = OlivaDiceCore.console.getConsoleSwitchByHash('censorMode', botHash)
+    if censorMode != 1:
+        return msg
+
     dictStrConst = OlivaDiceCore.msgCustom.dictStrConst
     dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustom
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
@@ -405,8 +415,6 @@ def doCensorReplaceOlivOSSafe(botHash: str, msg: str):
     dictTValue.update(dictGValue)
 
     msg_para = OlivOS.messageAPI.Message_templet('old_string', msg)
-
-    censorMode = OlivaDiceCore.console.getConsoleSwitchByHash('censorMode', botHash)
     censorMatchMode = OlivaDiceCore.console.getConsoleSwitchByHash('censorMatchMode', botHash)
 
     censorMatchModeFlag = OlivaDiceCore.censorDFA.minMatchType
@@ -417,21 +425,17 @@ def doCensorReplaceOlivOSSafe(botHash: str, msg: str):
 
     res = ''
     try:
-        if censorMode == 1:
-            for msg_para_this in msg_para.data:
-                if type(msg_para_this) is OlivOS.messageAPI.PARA.text:
-                    res += OlivaDiceCore.censorAPI.doCensorReplace(
-                        botHash=botHash,
-                        replaceMark=OlivaDiceCore.msgCustomManager.formatReplySTR(
-                            dictStrCustom['strCensorReplace'], dictTValue
-                        ),
-                        mode=censorMatchModeFlag,
-                        msg=msg_para_this.CQ(),
-                    )
-                else:
-                    res += msg_para_this.CQ()
-        else:  # elif censorMode == 0:
-            res = msg
+        replace_mark = OlivaDiceCore.msgCustomManager.formatReplySTR(dictStrCustom['strCensorReplace'], dictTValue)
+        for msg_para_this in msg_para.data:
+            if type(msg_para_this) is OlivOS.messageAPI.PARA.text:
+                res += OlivaDiceCore.censorAPI.doCensorReplace(
+                    botHash=botHash,
+                    replaceMark=replace_mark,
+                    mode=censorMatchModeFlag,
+                    msg=msg_para_this.CQ(),
+                )
+            else:
+                res += msg_para_this.CQ()
     except Exception as e:
         dictTValue['tResult'] = '%s\n%s' % (str(e), traceback.format_exc())
         OlivaDiceCore.msgReply.globalLog(

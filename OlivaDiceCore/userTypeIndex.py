@@ -228,8 +228,9 @@ class UserStore(lazyDataStore.LazyStore):
 
     def refreshCold(self, key, bot, stamp, record):
         # 监控和导入只更新冷记录的统计，不把它们永久转入业务缓存。
-        if key in self:
-            self._count(key, -1)
-        self.index.update(key, bot, stamp, record)
-        self._count(key, 1)
-        super().invalidate(key)
+        with self._lock:
+            if key in self and not self.isLoaded(key):
+                self._count(key, -1)
+            self.index.update(key, bot, stamp, record)
+            self._count(key, 1)
+            super().invalidate(key)

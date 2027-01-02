@@ -180,8 +180,14 @@ def saveHelpDocByBotHash(botHash):
             _commit(botHash, OlivaDiceCore.helpDocData.dictHelpDocDefault[botHash].copy())
 
 
+_MAX_HELP_EXPAND_ROUNDS = 20
+_MAX_HELP_EXPAND_LEN = 32768
+_MAX_RECOMMEND_WORD_LEN = 64
+_MAX_RECOMMEND_DP_CELLS = 4096
+
+
 # plugin_event 为 None 时仅返回回复内容，否则接管回复流程
-def getHelp(key_str, bot_hash, plugin_event=None):
+def getHelp(key_str, bot_hash, plugin_event=None, _visited=None):
     dictTValue = OlivaDiceCore.msgCustom.dictTValue.copy()
     dictStrCustom = OlivaDiceCore.msgCustom.dictStrCustom
     tmp_reply_str = None
@@ -201,9 +207,28 @@ def getHelp(key_str, bot_hash, plugin_event=None):
                 tmp_tHelpDocResult = docs[key_str_new]
                 if len(tmp_tHelpDocResult) > 1:
                     if tmp_tHelpDocResult[0] == '&' and tmp_tHelpDocResult[1:] != key_str_new:
-                        tmp_reply_str = getHelp(tmp_tHelpDocResult[1:], bot_hash, plugin_event)
-                        return tmp_reply_str
-                dictTValue['tHelpDocResult'] = tmp_tHelpDocResult
+                        visited = set() if _visited is None else _visited
+                        if key_str_new not in visited and tmp_tHelpDocResult[1:] not in visited:
+                            visited.add(key_str_new)
+                            tmp_reply_str = getHelp(tmp_tHelpDocResult[1:], bot_hash, plugin_event, _visited=visited)
+                            return tmp_reply_str
+                # 先在帮助文档内部展开 {子文档} 引用（限制轮次与输出长度），再仅对帮助正文执行一次变量替换，
+                # 避免已插入的用户昵称或帮助结果被二次 formatReplySTR 再次展开或截断。
+                expanded_doc = tmp_tHelpDocResult
+                for _ in range(_MAX_HELP_EXPAND_ROUNDS):
+                    expanded_old = expanded_doc
+                    expanded_doc = formatSTRReplace(expanded_doc, docs)
+                    if expanded_doc == expanded_old or len(expanded_doc) >= _MAX_HELP_EXPAND_LEN:
+                        if len(expanded_doc) > _MAX_HELP_EXPAND_LEN:
+                            expanded_doc = expanded_doc[:_MAX_HELP_EXPAND_LEN]
+                        break
+                doc_val_dict = {k: v for k, v in dictTValue.items() if k != 'tHelpDocResult'}
+                expanded_doc = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                    expanded_doc, doc_val_dict, flagSplit=False
+                )
+                if len(expanded_doc) > _MAX_HELP_EXPAND_LEN:
+                    expanded_doc = expanded_doc[:_MAX_HELP_EXPAND_LEN]
+                dictTValue['tHelpDocResult'] = expanded_doc
                 if key_str_new == 'default':
                     bot_info_str = OlivaDiceCore.data.bot_info
                     if type(plugin_event) is OlivOS.API.Event:
@@ -216,12 +241,8 @@ def getHelp(key_str, bot_hash, plugin_event=None):
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strHelpDoc'], dictTValue
                     )
-                for count_index in range(100):
-                    tmp_reply_str_old = tmp_reply_str
-                    tmp_reply_str = formatSTRReplace(tmp_reply_str, docs)
-                    tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(tmp_reply_str, dictTValue)
-                    if tmp_reply_str_old == tmp_reply_str:
-                        break
+                if len(tmp_reply_str) > _MAX_HELP_EXPAND_LEN:
+                    tmp_reply_str = tmp_reply_str[:_MAX_HELP_EXPAND_LEN]
                 return tmp_reply_str
             else:
                 flag_need_loop = False
@@ -325,6 +346,10 @@ def getRecommendRank(word1_in: str, word2_in: str, gate_rank: int = 1000, rate: 
     if word2.find(word1) != -1:
         return 0   # 完全匹配时原始逻辑计算后也是 0
 
+    # 超长查询词直接跳过二维 DP，避免 O(N * L1 * L2) CPU 消耗
+    if len1 > _MAX_RECOMMEND_WORD_LEN or len2 > _MAX_RECOMMEND_WORD_LEN * 4 or len1 * len2 > _MAX_RECOMMEND_DP_CELLS:
+        return gate_rank + 1
+
     # 滚动数组：prev_lcs 上一行 LCS，prev_ed 上一行编辑距离
     prev_lcs = [0] * (len1 + 1)
     prev_ed = list(range(len1 + 1))   # 第一行：空字符串 -> word1 的编辑距离
@@ -390,8 +415,14 @@ def formatSTRReplace(data: str, valDict: dict):
         elif flagType == 'key':
             if i == '}':
                 flag_hit = False
-                # 变量表替换
-                if not flag_hit and reg_key in valDict and type(valDict[reg_key] is str):
+                # 变量表替换（拒绝内部 v* 键及容器/对象）
+                if (
+                    not flag_hit
+                    and reg_key in valDict
+                    and not reg_key.startswith('v')
+                    and isinstance(valDict[reg_key], (str, int, float))
+                    and not isinstance(valDict[reg_key], bool)
+                ):
                     reg_res += str(valDict[reg_key])
                     flag_hit = True
                 # 缺省确保原样返回

@@ -32,6 +32,7 @@ _configs = {}
 _errors = {}
 _pending = {}
 _MISSING = object()
+_DELETED_WARNING = '文件已移除，保留上次有效配置'
 
 
 def _warn(path, error):
@@ -42,8 +43,10 @@ def _warn(path, error):
 
 
 def readJson(path):
-    with open(path, encoding='utf-8-sig') as file:
-        data = json.load(file)
+    raw = OlivaDiceCore.dataLoadCache.readFileBytes(path)
+    if raw is None:
+        raise FileNotFoundError(path)
+    data = json.loads(raw.decode('utf-8-sig'))
     if not isinstance(data, dict):
         raise ValueError('需要 JSON 对象')
     return data
@@ -108,7 +111,7 @@ def readConfig(bot, name, validate=checkStrings, force=False, strict=False, hasL
         _pending.pop(path, None)
         if stamp is None:
             if source.stamp is not None:
-                _warn(path, '文件已移除，保留上次有效配置')
+                _warn(path, _DELETED_WARNING)
                 source.stamp = None
         elif source.load(path, stamp, lambda filename: validate(readJson(filename)), force):
             return source.data
@@ -127,10 +130,11 @@ def saveConfig(bot, name, data, validate=checkStrings):
     # 管理面板可能已直接写入相同内容，此时只前移基线。其他过期写入一律拒绝。
     path, source = _config(bot, name)
     stamp = lazyDataStore.fileStamp(path)
-    if stamp != source.stamp or path in _errors:
+    deleted_only = stamp is None and source.stamp is None and _errors.get(path) == _DELETED_WARNING
+    if stamp != source.stamp or (path in _errors and not deleted_only):
         if stamp is None or validate(readJson(path)) != data or lazyDataStore.fileStamp(path) != stamp:
             raise ValueError('%s 已被外部修改，请刷新后重试' % name)
-    elif data == source.data:
+    elif not deleted_only and data == source.data:
         return
     else:
         if stamp is not None and validate(readJson(path)) != source.data:
@@ -143,7 +147,7 @@ def saveConfig(bot, name, data, validate=checkStrings):
             stamp = _MISSING
     _pending.pop(path, None)
     source.stamp = stamp
-    source.data = data
+    source.data = copy.deepcopy(data)
     _errors.pop(path, None)
 
 
