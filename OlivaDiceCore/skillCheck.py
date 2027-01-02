@@ -160,6 +160,99 @@ def getSkillCheckByTemplate(data, template=None, ruleKey='default', difficulty_p
     return temp_result_enum, threshold_value
 
 
+_MAX_THRESHOLD_AST_NODES = 256
+_MAX_THRESHOLD_CANDIDATES = 512
+_MAX_THRESHOLD_MOD = 256
+_MAX_THRESHOLD_EVALS = 1024
+
+
+def _nodeHasRoll(nodeData, budget):
+    if budget[0] <= 0:
+        return True
+    budget[0] -= 1
+    if nodeData == '$roll':
+        return True
+    if type(nodeData) is dict:
+        return any(_nodeHasRoll(v, budget) for v in nodeData.values())
+    if type(nodeData) is list:
+        return any(_nodeHasRoll(v, budget) for v in nodeData)
+    return False
+
+
+def _evalConstNode(nodeData, tempData):
+    if _nodeHasRoll(nodeData, [_MAX_THRESHOLD_AST_NODES]):
+        return None
+    try:
+        val = culRule('.node', nodeData, tempData)
+    except Exception:
+        return None
+    return val if type(val) is int else None
+
+
+def _collectRollRelationCandidates(exprNode, targetVal, tempData, candidates, mods):
+    if exprNode == '$roll':
+        candidates.update((targetVal - 1, targetVal, targetVal + 1))
+        return
+    if type(exprNode) is not dict or len(exprNode) != 1:
+        return
+    op, args = next(iter(exprNode.items()))
+    if type(args) is not list or len(args) < 2:
+        return
+    left, right = args[0], args[1]
+    left_const = _evalConstNode(left, tempData)
+    right_const = _evalConstNode(right, tempData)
+    if op == '.+':
+        if right_const is not None:
+            _collectRollRelationCandidates(left, targetVal - right_const, tempData, candidates, mods)
+        elif left_const is not None:
+            _collectRollRelationCandidates(right, targetVal - left_const, tempData, candidates, mods)
+    elif op == '.-':
+        if right_const is not None:
+            _collectRollRelationCandidates(left, targetVal + right_const, tempData, candidates, mods)
+        elif left_const is not None:
+            _collectRollRelationCandidates(right, left_const - targetVal, tempData, candidates, mods)
+    elif op == '.*':
+        factor = right_const if right_const is not None else left_const
+        sub = left if right_const is not None else right
+        if factor is not None and factor != 0:
+            q = int(targetVal / factor)
+            for cand in (q - 1, q, q + 1):
+                _collectRollRelationCandidates(sub, cand, tempData, candidates, mods)
+    elif op == './':
+        if right_const is not None and right_const != 0:
+            step = abs(right_const)
+            base = targetVal * right_const
+            for cand in (base - step, base - 1, base, base + step - 1, base + step):
+                _collectRollRelationCandidates(left, cand, tempData, candidates, mods)
+    elif op == '.%':
+        if right_const is not None and 1 <= abs(right_const) <= _MAX_THRESHOLD_MOD:
+            mods.add(abs(right_const))
+
+
+def _collectRuleCandidates(nodeKey, nodeData, tempData, candidates, mods, budget):
+    if budget[0] <= 0 or len(candidates) >= _MAX_THRESHOLD_CANDIDATES:
+        return
+    budget[0] -= 1
+    if type(nodeData) is dict:
+        for k, v in nodeData.items():
+            _collectRuleCandidates(k, v, tempData, candidates, mods, budget)
+    elif type(nodeData) is list:
+        if nodeKey in ('.==', '.>', '.<', '.>=', '.<=') and len(nodeData) >= 2:
+            left, right = nodeData[0], nodeData[1]
+            left_const = _evalConstNode(left, tempData)
+            right_const = _evalConstNode(right, tempData)
+            if right_const is not None:
+                _collectRollRelationCandidates(left, right_const, tempData, candidates, mods)
+            elif left_const is not None:
+                _collectRollRelationCandidates(right, left_const, tempData, candidates, mods)
+        elif nodeKey == '.%' and len(nodeData) >= 2:
+            right_const = _evalConstNode(nodeData[1], tempData)
+            if right_const is not None and 1 <= abs(right_const) <= _MAX_THRESHOLD_MOD:
+                mods.add(abs(right_const))
+        for item in nodeData:
+            _collectRuleCandidates('.node', item, tempData, candidates, mods, budget)
+
+
 def calculateThreshold(ruleNode, tmp_data):
     threshold_data = tmp_data.copy()
     skill_value = tmp_data['skill']
@@ -176,7 +269,11 @@ def calculateThreshold(ruleNode, tmp_data):
                     threshold_a = i
                     break
         else:
-            # 大技能值下优先用二分定位单调检定阈值，避免 O(skill_value) 线性挂死
+            # 大技能值下结合规则 AST 临界点提取、单调二分与高低端窗口有界实测，
+            # 既避免 O(skill_value) 线性挂死，也能准确覆盖非单调自定义规则。
+            candidates = set()
+            mods = set()
+            _collectRuleCandidates('.node', ruleNode, threshold_data, candidates, mods, [_MAX_THRESHOLD_AST_NODES])
             threshold_data['roll'] = 1
             if culRule('.node', ruleNode, threshold_data):
                 lo, hi = 1, skill_value - 1
@@ -187,13 +284,23 @@ def calculateThreshold(ruleNode, tmp_data):
                         lo = mid
                     else:
                         hi = mid - 1
-                threshold_a = lo
-            else:
-                for i in range(100, 0, -1):
-                    threshold_data['roll'] = i
-                    if culRule('.node', ruleNode, threshold_data):
-                        threshold_a = i
-                        break
+                candidates.add(lo)
+            if mods:
+                anchors = [skill_value - 1] + sorted(
+                    (c for c in candidates if 1 <= c < skill_value), reverse=True
+                )[:16]
+                for mod in sorted(mods)[:4]:
+                    for anchor in anchors:
+                        start = max(1, anchor - mod)
+                        candidates.update(range(start, min(anchor + 1, skill_value)))
+            candidates.update(range(1, min(101, skill_value)))
+            candidates.update(range(max(1, skill_value - 100), skill_value))
+            ordered = sorted((c for c in candidates if 1 <= c < skill_value), reverse=True)
+            for i in ordered[:_MAX_THRESHOLD_EVALS]:
+                threshold_data['roll'] = i
+                if culRule('.node', ruleNode, threshold_data):
+                    threshold_a = i
+                    break
     # dnd大成功显示兼1-5大成功显示
     for i in range(20, 0, -1):
         threshold_data['roll'] = i

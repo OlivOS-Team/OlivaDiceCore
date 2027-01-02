@@ -133,13 +133,25 @@ def _isSafePathPart(name):
 def removeDeck(deckName: str, botHash: str):
     if not _isSafePathPart(deckName) or not _isSafePathPart(botHash):
         return
+    data_root = os.path.realpath(OlivaDiceCore.data.dataDirRoot)
     checkDict = {'deckclassic': ['.json', '.json5'], 'deckyaml': ['', '.yaml'], 'deckexcel': ['.xlsx', '.xls']}
     for deck_type in ['deckclassic', 'deckyaml', 'deckexcel']:
-        base_dir = os.path.abspath(os.path.join(OlivaDiceCore.data.dataDirRoot, botHash, 'extend', deck_type))
+        raw_base_dir = os.path.join(OlivaDiceCore.data.dataDirRoot, botHash, 'extend', deck_type)
+        base_dir = os.path.realpath(raw_base_dir)
+        try:
+            if os.path.commonpath([data_root, base_dir]) != data_root:
+                continue
+        except ValueError:
+            continue
         for dfix in checkDict.get(deck_type, []):
-            deck_path = os.path.abspath(os.path.join(base_dir, deckName + dfix))
+            raw_path = os.path.join(base_dir, deckName + dfix)
+            if os.path.islink(raw_path):
+                continue
+            deck_path = os.path.realpath(raw_path)
             try:
                 if os.path.commonpath([base_dir, deck_path]) != base_dir:
+                    continue
+                if os.path.commonpath([data_root, deck_path]) != data_root:
                     continue
             except ValueError:
                 continue

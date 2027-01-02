@@ -335,6 +335,12 @@ def replyCONTEXT_fliter(tmp_reast_str):
     return res
 
 
+def _contextRegKey(tmp_hash, scope):
+    if scope is None:
+        return tmp_hash
+    return f'{tmp_hash}@{scope}'
+
+
 def replyCONTEXT_regGet(plugin_event: OlivOS.API.Event, tmp_reast_str: str):
     res = False
     flagResult = False
@@ -343,10 +349,19 @@ def replyCONTEXT_regGet(plugin_event: OlivOS.API.Event, tmp_reast_str: str):
     tmp_userID = plugin_event.data.user_id
     tmp_hash = contextRegHash([tmp_hagID, tmp_userID])
     incoming_scope = _contextHagKey(plugin_event)
+    scoped_key = _contextRegKey(tmp_hash, incoming_scope)
     wake_event = None
     with _contextRegLock:
         bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.get(tmp_bothash)
-        entry = bot_reg.get(tmp_hash) if isinstance(bot_reg, dict) else None
+        entry = None
+        entry_key = None
+        if isinstance(bot_reg, dict):
+            if scoped_key in bot_reg:
+                entry = bot_reg[scoped_key]
+                entry_key = scoped_key
+            elif tmp_hash in bot_reg:
+                entry = bot_reg[tmp_hash]
+                entry_key = tmp_hash
         if (
             isinstance(entry, dict)
             and 'block' in entry
@@ -365,7 +380,7 @@ def replyCONTEXT_regGet(plugin_event: OlivOS.API.Event, tmp_reast_str: str):
                     )
                     if flag_is_command:
                         res = False
-                        bot_reg.pop(tmp_hash, None)
+                        bot_reg.pop(entry_key, None)
                         wake_event = entry.get('event')
                     else:
                         res = True
@@ -394,20 +409,22 @@ def replyCONTEXT_regWait(plugin_event: OlivOS.API.Event, flagBlock=True, hash: '
     res = None
     tmp_hash = hash
     tmp_bothash = plugin_event.bot_info.hash
+    scope = _contextHagKey(plugin_event)
+    reg_key = _contextRegKey(tmp_hash, scope)
     wake_event = threading.Event()
     entry = {
         'hash': tmp_hash,
         'block': flagBlock,
         'res': None,
-        'scope': _contextHagKey(plugin_event),
+        'scope': scope,
         'event': wake_event,
     }
     with _contextRegLock:
         bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.setdefault(tmp_bothash, {})
-        previous = bot_reg.get(tmp_hash)
+        previous = bot_reg.get(reg_key)
         if isinstance(previous, dict) and isinstance(previous.get('event'), threading.Event):
             previous['event'].set()
-        bot_reg[tmp_hash] = entry
+        bot_reg[reg_key] = entry
     try:
         wake_event.wait(timeout=30.0)
         with _contextRegLock:
@@ -416,8 +433,8 @@ def replyCONTEXT_regWait(plugin_event: OlivOS.API.Event, flagBlock=True, hash: '
     finally:
         with _contextRegLock:
             bot_reg = OlivaDiceCore.crossHook.dictReplyContextReg.get(tmp_bothash)
-            if isinstance(bot_reg, dict) and bot_reg.get(tmp_hash) is entry:
-                bot_reg.pop(tmp_hash, None)
+            if isinstance(bot_reg, dict) and bot_reg.get(reg_key) is entry:
+                bot_reg.pop(reg_key, None)
     return res
 
 
@@ -2035,19 +2052,20 @@ def process_single_init(
 
 def setUserConfigForInit(tmp_hagID, tmp_pc_platform, bot_hash, config_key, init_name, init_value, save=True):
     tmp_groupHash = OlivaDiceCore.userConfig.getUserHash(userId=tmp_hagID, userType='group', platform=tmp_pc_platform)
-    tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
-        userId=tmp_hagID, userType='group', platform=tmp_pc_platform, userConfigKey=config_key, botHash=bot_hash
-    )
-    tmp_groupInitList_list = dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
-    tmp_groupInitList_list[init_name] = init_value
-    OlivaDiceCore.userConfig.setUserConfigByKey(
-        userId=tmp_hagID,
-        userType='group',
-        platform=tmp_pc_platform,
-        userConfigKey=config_key,
-        userConfigValue=tmp_groupInitList_list,
-        botHash=bot_hash,
-    )
+    with OlivaDiceCore.userConfig.gUserConfigLock:
+        tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
+            userId=tmp_hagID, userType='group', platform=tmp_pc_platform, userConfigKey=config_key, botHash=bot_hash
+        )
+        tmp_groupInitList_list = dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
+        tmp_groupInitList_list[init_name] = init_value
+        OlivaDiceCore.userConfig.setUserConfigByKey(
+            userId=tmp_hagID,
+            userType='group',
+            platform=tmp_pc_platform,
+            userConfigKey=config_key,
+            userConfigValue=tmp_groupInitList_list,
+            botHash=bot_hash,
+        )
     if save:
         OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
 

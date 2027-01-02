@@ -212,8 +212,8 @@ def getHelp(key_str, bot_hash, plugin_event=None, _visited=None):
                             visited.add(key_str_new)
                             tmp_reply_str = getHelp(tmp_tHelpDocResult[1:], bot_hash, plugin_event, _visited=visited)
                             return tmp_reply_str
-                # 先在帮助文档内部展开 {子文档} 引用（限制轮次与输出长度），再统一做一次变量/自定义回复替换，
-                # 避免用户昵称等外部输入被反复二次解析或触发指数级膨胀
+                # 先在帮助文档内部展开 {子文档} 引用（限制轮次与输出长度），再仅对帮助正文执行一次变量替换，
+                # 避免已插入的用户昵称或帮助结果被二次 formatReplySTR 再次展开或截断。
                 expanded_doc = tmp_tHelpDocResult
                 for _ in range(_MAX_HELP_EXPAND_ROUNDS):
                     expanded_old = expanded_doc
@@ -222,6 +222,12 @@ def getHelp(key_str, bot_hash, plugin_event=None, _visited=None):
                         if len(expanded_doc) > _MAX_HELP_EXPAND_LEN:
                             expanded_doc = expanded_doc[:_MAX_HELP_EXPAND_LEN]
                         break
+                doc_val_dict = {k: v for k, v in dictTValue.items() if k != 'tHelpDocResult'}
+                expanded_doc = OlivaDiceCore.msgCustomManager.formatReplySTR(
+                    expanded_doc, doc_val_dict, flagSplit=False
+                )
+                if len(expanded_doc) > _MAX_HELP_EXPAND_LEN:
+                    expanded_doc = expanded_doc[:_MAX_HELP_EXPAND_LEN]
                 dictTValue['tHelpDocResult'] = expanded_doc
                 if key_str_new == 'default':
                     bot_info_str = OlivaDiceCore.data.bot_info
@@ -235,7 +241,6 @@ def getHelp(key_str, bot_hash, plugin_event=None, _visited=None):
                     tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(
                         dictStrCustom['strHelpDoc'], dictTValue
                     )
-                tmp_reply_str = OlivaDiceCore.msgCustomManager.formatReplySTR(tmp_reply_str, dictTValue)
                 if len(tmp_reply_str) > _MAX_HELP_EXPAND_LEN:
                     tmp_reply_str = tmp_reply_str[:_MAX_HELP_EXPAND_LEN]
                 return tmp_reply_str

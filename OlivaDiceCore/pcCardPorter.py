@@ -813,22 +813,27 @@ def _uniqueCardName(existing, name):
 def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
     """把 user 数据写入目标 pcHash 的五份存储, 返回统计"""
     hostKey = 'unity'
-    for d in (
-        OlivaDiceCore.pcCard.dictPcCardData,
-        OlivaDiceCore.pcCard.dictPcCardSelection,
-        OlivaDiceCore.pcCard.dictPcCardTemplate,
-        OlivaDiceCore.pcCard.dictPcCardHiy,
-        OlivaDiceCore.pcCard.dictPcCardMH,
-    ):
+    stores = (
+        ('data', OlivaDiceCore.pcCard.dictPcCardData),
+        ('selection', OlivaDiceCore.pcCard.dictPcCardSelection),
+        ('template', OlivaDiceCore.pcCard.dictPcCardTemplate),
+        ('hiy', OlivaDiceCore.pcCard.dictPcCardHiy),
+        ('mh', OlivaDiceCore.pcCard.dictPcCardMH),
+    )
+    prev_state = {}
+    working = {}
+    for kind, d in stores:
         if hostKey not in d:
             d[hostKey] = {}
-        if pcHash not in d[hostKey]:
-            d[hostKey][pcHash] = {}
-    dataAll = OlivaDiceCore.pcCard.dictPcCardData[hostKey][pcHash]
-    temAll = OlivaDiceCore.pcCard.dictPcCardTemplate[hostKey][pcHash]
-    hiyAll = OlivaDiceCore.pcCard.dictPcCardHiy[hostKey][pcHash]
-    mhAll = OlivaDiceCore.pcCard.dictPcCardMH[hostKey][pcHash]
-    selAll = OlivaDiceCore.pcCard.dictPcCardSelection[hostKey][pcHash]
+        existed = pcHash in d[hostKey]
+        old_val = copy.deepcopy(d[hostKey][pcHash]) if existed else None
+        prev_state[kind] = (existed, old_val)
+        working[kind] = copy.deepcopy(old_val) if isinstance(old_val, dict) else {}
+    dataAll = working['data']
+    temAll = working['template']
+    hiyAll = working['hiy']
+    mhAll = working['mh']
+    selAll = working['selection']
     nameMap = {}
     countNew = 0
     countRename = 0
@@ -895,7 +900,31 @@ def writeUserData(pcHash, user, flagForce=False, flagNoLock=False):
                     continue
                 selAll['lockList'][str(hag)] = target
                 lockApplied.append(str(hag))
-    OlivaDiceCore.pcCard.dataPcCardSave(hostKey, pcHash)
+    for kind, d in stores:
+        d[hostKey][pcHash] = working[kind]
+    committed_any = False
+    try:
+        for kind, _d in stores:
+            key = (hostKey, kind, pcHash)
+            before_base = OlivaDiceCore.pcCard._baselines.get(key)
+            OlivaDiceCore.pcCard.dataPcCardSave(hostKey, pcHash, dataTypes=(kind,))
+            if OlivaDiceCore.pcCard._baselines.get(key) != before_base:
+                committed_any = True
+    except Exception as exc:
+        if not committed_any:
+            for kind, d in stores:
+                existed, old_val = prev_state[kind]
+                if existed:
+                    d[hostKey][pcHash] = old_val
+                else:
+                    d[hostKey].pop(pcHash, None)
+                OlivaDiceCore.pcCard._pendingSave.discard((hostKey, kind, pcHash))
+        else:
+            try:
+                exc._portPartialCommitted = True
+            except Exception:
+                pass
+        raise
     return {
         'new': countNew,
         'rename': countRename,
@@ -1459,25 +1488,25 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
                     sourcePlatform = str(codeInfo['platform'])
                 if sourcePlatform not in ['', 'None'] and sourceUserId not in ['', 'None']:
                     dictTValue['tPortTarget'] = '平台[%s] 账号[%s]' % (sourcePlatform, sourceUserId)
-            if target_pcHash != tmp_pcHash and not collectUserData(target_pcHash)['cards']:
-                if codeArg is not None:
-                    restorePortCodeInfo(codeArg, codeInfo)
-                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
-                return
-            exported = False
+            keep_consumed = False
             try:
-                exported = _exportUser(
-                    plugin_event,
-                    dictStrCustom,
-                    dictTValue,
-                    target_pcHash,
-                    rest,
-                    botHash,
-                    sourcePlatform=sourcePlatform,
-                    sourceUserId=sourceUserId,
+                if target_pcHash != tmp_pcHash and not collectUserData(target_pcHash)['cards']:
+                    _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
+                    return
+                keep_consumed = bool(
+                    _exportUser(
+                        plugin_event,
+                        dictStrCustom,
+                        dictTValue,
+                        target_pcHash,
+                        rest,
+                        botHash,
+                        sourcePlatform=sourcePlatform,
+                        sourceUserId=sourceUserId,
+                    )
                 )
             finally:
-                if codeArg is not None and not exported:
+                if codeArg is not None and not keep_consumed:
                     restorePortCodeInfo(codeArg, codeInfo)
             return
         # 同骰码
@@ -1548,23 +1577,25 @@ def replyPort(plugin_event, cmd_str, dictStrCustom, dictTValue, hagID, flagIsFro
         if src_pcHash is None:
             _reply(plugin_event, dictStrCustom, dictTValue, 'strPortCodeInvalid')
             return
-        if src_pcHash == tmp_pcHash:
-            if flagByCode:
-                restorePortCodeInfo(code, claimed_info)
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortPullSelf')
-            return
-        user = collectUserData(src_pcHash)
-        if not user['cards']:
-            if flagByCode:
-                restorePortCodeInfo(code, claimed_info)
-            _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
-            return
+        keep_consumed = False
         try:
-            res = writeUserData(tmp_pcHash, user, flagForce=flagForce, flagNoLock=False)
-        except Exception:
-            if flagByCode:
+            if src_pcHash == tmp_pcHash:
+                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortPullSelf')
+                return
+            user = collectUserData(src_pcHash)
+            if not user['cards']:
+                _reply(plugin_event, dictStrCustom, dictTValue, 'strPortTargetNoCard')
+                return
+            try:
+                res = writeUserData(tmp_pcHash, user, flagForce=flagForce, flagNoLock=False)
+                keep_consumed = True
+            except Exception as exc:
+                if getattr(exc, '_portPartialCommitted', False):
+                    keep_consumed = True
+                raise
+        finally:
+            if flagByCode and not keep_consumed:
                 restorePortCodeInfo(code, claimed_info)
-            raise
         dictTValue['tPortCardCount'] = str(res['total'])
         dictTValue['tPortNewCount'] = str(res['new'])
         dictTValue['tPortRenameCount'] = str(res['rename'])

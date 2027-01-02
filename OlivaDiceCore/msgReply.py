@@ -5753,77 +5753,78 @@ def unity_reply(plugin_event, Proc):
                     userId=tmp_hagID, userType='group', platform=tmp_pc_platform
                 )
                 deleted_names = []
-                tmp_groupInitParaList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
-                    userId=tmp_hagID,
-                    userType='group',
-                    platform=tmp_pc_platform,
-                    userConfigKey='groupInitParaList',
-                    botHash=bot_hash,
-                )
-                tmp_groupInitParaList_list = (
-                    dict(tmp_groupInitParaList_list) if isinstance(tmp_groupInitParaList_list, dict) else {}
-                )
-                tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
-                    userId=tmp_hagID,
-                    userType='group',
-                    platform=tmp_pc_platform,
-                    userConfigKey='groupInitList',
-                    botHash=bot_hash,
-                )
-                tmp_groupInitList_list = (
-                    dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
-                )
-                tmp_groupInitUserList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
-                    userId=tmp_hagID,
-                    userType='group',
-                    platform=tmp_pc_platform,
-                    userConfigKey='groupInitUserList',
-                    botHash=bot_hash,
-                )
-                tmp_groupInitUserList_list = (
-                    dict(tmp_groupInitUserList_list) if isinstance(tmp_groupInitUserList_list, dict) else {}
-                )
-                para_changed = False
-                init_changed = False
-                user_changed = False
-                for tmp_name in tmp_name_list:
-                    if tmp_name in tmp_groupInitParaList_list:
-                        tmp_groupInitParaList_list.pop(tmp_name)
-                        para_changed = True
-                    if tmp_name in tmp_groupInitList_list:
-                        tmp_groupInitList_list.pop(tmp_name)
-                        init_changed = True
-                        deleted_names.append(tmp_name)
-                    if tmp_name in tmp_groupInitUserList_list:
-                        tmp_groupInitUserList_list.pop(tmp_name)
-                        user_changed = True
-                if para_changed:
-                    OlivaDiceCore.userConfig.setUserConfigByKey(
+                with OlivaDiceCore.userConfig.gUserConfigLock:
+                    tmp_groupInitParaList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitParaList',
-                        userConfigValue=tmp_groupInitParaList_list,
                         botHash=bot_hash,
                     )
-                if init_changed:
-                    OlivaDiceCore.userConfig.setUserConfigByKey(
+                    tmp_groupInitParaList_list = (
+                        dict(tmp_groupInitParaList_list) if isinstance(tmp_groupInitParaList_list, dict) else {}
+                    )
+                    tmp_groupInitList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitList',
-                        userConfigValue=tmp_groupInitList_list,
                         botHash=bot_hash,
                     )
-                if user_changed:
-                    OlivaDiceCore.userConfig.setUserConfigByKey(
+                    tmp_groupInitList_list = (
+                        dict(tmp_groupInitList_list) if isinstance(tmp_groupInitList_list, dict) else {}
+                    )
+                    tmp_groupInitUserList_list = OlivaDiceCore.userConfig.getUserConfigByKey(
                         userId=tmp_hagID,
                         userType='group',
                         platform=tmp_pc_platform,
                         userConfigKey='groupInitUserList',
-                        userConfigValue=tmp_groupInitUserList_list,
                         botHash=bot_hash,
                     )
+                    tmp_groupInitUserList_list = (
+                        dict(tmp_groupInitUserList_list) if isinstance(tmp_groupInitUserList_list, dict) else {}
+                    )
+                    para_changed = False
+                    init_changed = False
+                    user_changed = False
+                    for tmp_name in tmp_name_list:
+                        if tmp_name in tmp_groupInitParaList_list:
+                            tmp_groupInitParaList_list.pop(tmp_name)
+                            para_changed = True
+                        if tmp_name in tmp_groupInitList_list:
+                            tmp_groupInitList_list.pop(tmp_name)
+                            init_changed = True
+                            deleted_names.append(tmp_name)
+                        if tmp_name in tmp_groupInitUserList_list:
+                            tmp_groupInitUserList_list.pop(tmp_name)
+                            user_changed = True
+                    if para_changed:
+                        OlivaDiceCore.userConfig.setUserConfigByKey(
+                            userId=tmp_hagID,
+                            userType='group',
+                            platform=tmp_pc_platform,
+                            userConfigKey='groupInitParaList',
+                            userConfigValue=tmp_groupInitParaList_list,
+                            botHash=bot_hash,
+                        )
+                    if init_changed:
+                        OlivaDiceCore.userConfig.setUserConfigByKey(
+                            userId=tmp_hagID,
+                            userType='group',
+                            platform=tmp_pc_platform,
+                            userConfigKey='groupInitList',
+                            userConfigValue=tmp_groupInitList_list,
+                            botHash=bot_hash,
+                        )
+                    if user_changed:
+                        OlivaDiceCore.userConfig.setUserConfigByKey(
+                            userId=tmp_hagID,
+                            userType='group',
+                            platform=tmp_pc_platform,
+                            userConfigKey='groupInitUserList',
+                            userConfigValue=tmp_groupInitUserList_list,
+                            botHash=bot_hash,
+                        )
 
                 OlivaDiceCore.userConfig.writeUserConfigByUserHash(userHash=tmp_groupHash)
 

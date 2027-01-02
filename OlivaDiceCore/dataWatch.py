@@ -448,12 +448,12 @@ def accountImport(targetBotHash, incoming):
     cards = OlivaDiceCore.pcCard
     # 按全局锁序先持 _pollLock，并关闭残留 _scan 释放 Windows 上的 scandir 目录句柄。
     with _pollLock, storage.ioLock, users.gUserConfigLock:
-        if _scan is not None:
-            _scan.close()
-            _scan = None
-        cards.flushCardWrites()
-        changes = users.prepareAccountImport(targetBotHash, incoming)
         try:
+            if _scan is not None:
+                _scan.close()
+                _scan = None
+            cards.flushCardWrites()
+            changes = users.prepareAccountImport(targetBotHash, incoming)
             yield
             with OlivaDiceCore.configCache.replaceAccount(targetBotHash), \
                     OlivaDiceCore.resourceCache.replaceAccount(targetBotHash), cards.replaceHost(targetBotHash):

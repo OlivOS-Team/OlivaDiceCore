@@ -630,7 +630,8 @@ def refreshUserFiles(accounts, userHash):
         previous = next(reversed(old), None)
         # 无效的编辑不发布。待修复后重新校验；坏文件也不能被定时写盘覆盖。
         values = {}
-        if winner is not None and winner != previous:
+        was_corrupt = key in _files.corrupt
+        if winner is not None and (winner != previous or was_corrupt):
             changed.setdefault(winner, files[winner])
         for bot, stamp in changed.items():
             if stamp is None:
@@ -646,18 +647,11 @@ def refreshUserFiles(accounts, userHash):
                     storage.warn(f'用户记录更新失败：{bot}/{key} ({exc})')
                 return
             values[bot] = value
-        was_corrupt = key in _files.corrupt
         dirty = (not was_corrupt) and (
             key in listUserConfigDataUpdate
             or (_loaded(key) and _files.clean.get(key) != _fingerprint(dictUserConfigData[key]))
         )
-        if was_corrupt:
-            # 损坏文件修复后以修复后的磁盘正文为准，丢弃加载失败产生的空壳与残留待写项。
-            _files.corrupt.discard(key)
-            if key in listUserConfigDataUpdate:
-                listUserConfigDataUpdate[:] = [k for k in listUserConfigDataUpdate if k != key]
-            storage.warn(f'损坏的用户记录已修复，已从磁盘重新加载：{key}')
-        elif dirty:
+        if dirty:
             for bot, stamp in changed.items():
                 if stamp != old.get(bot):
                     storage.preserveConflict(_path(bot, key))
@@ -675,6 +669,12 @@ def refreshUserFiles(accounts, userHash):
             if winner is not None and winner not in values:
                 values[winner] = _files.read(key, winner, files[winner])
             _publish(key, files, values.get(winner))
+            if was_corrupt:
+                # 确认胜出副本成功读取并发布后再解除损坏隔离，避免非胜出副本变动意外清除保护。
+                _files.corrupt.discard(key)
+                if key in listUserConfigDataUpdate:
+                    listUserConfigDataUpdate[:] = [k for k in listUserConfigDataUpdate if k != key]
+                storage.warn(f'损坏的用户记录已修复，已从磁盘重新加载：{key}')
 
 
 def _accountKeys(target, incoming=()):
